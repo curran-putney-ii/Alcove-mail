@@ -1,0 +1,147 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --color-canvas: var(--alcove-canvas);
+  --color-surface: var(--alcove-surface);
+  --color-surface-subtle: var(--alcove-surface-subtle);
+  --color-surface-muted: var(--alcove-surface-muted);
+  --color-ink: var(--alcove-ink);
+  --color-ink-secondary: var(--alcove-ink-secondary);
+  --color-hairline: var(--alcove-hairline);
+  --color-outline-input: var(--alcove-outline-input);
+  --color-accent: var(--alcove-accent);
+  --color-accent-hover: var(--alcove-accent-hover);
+  --color-accent-soft: var(--alcove-accent-soft);
+  --color-status-success: var(--alcove-success);
+  --color-status-warning: var(--alcove-warning);
+  --color-status-destructive: var(--alcove-destructive);
+  --color-status-star: var(--alcove-star);
+}
+
+:root {
+  color-scheme: light;
+  --alcove-canvas: #F5F5F7;
+  --alcove-surface: #FFFFFF;
+  --alcove-surface-subtle: #F9F9FB;
+  --alcove-surface-muted: #EEEEF2;
+  --alcove-ink: #1D1D1F;
+  --alcove-ink-secondary: #6E6E73;
+  --alcove-hairline: #E5E5EA;
+  --alcove-outline-input: #D2D2D7;
+  --alcove-accent: #0071E3;
+  --alcove-accent-hover: #005BB5;
+  --alcove-accent-soft: #E8F2FC;
+  --alcove-success: #248A3D;
+  --alcove-warning: #B25000;
+  --alcove-destructive: #D70015;
+  --alcove-star: #D98200;
+}
+
+.dark {
+  color-scheme: dark;
+  --alcove-canvas: #000000;
+  --alcove-surface: #1C1C1E;
+  --alcove-surface-subtle: #141416;
+  --alcove-surface-muted: #2C2C2E;
+  --alcove-ink: #F5F5F7;
+  --alcove-ink-secondary: #98989F;
+  --alcove-hairline: #2C2C2E;
+  --alcove-outline-input: #48484A;
+  --alcove-accent: #0A84FF;
+  --alcove-accent-hover: #3399FF;
+  --alcove-accent-soft: #13263B;
+  --alcove-success: #30D158;
+  --alcove-warning: #FF9F0A;
+  --alcove-destructive: #FF453A;
+  --alcove-star: #FFD60A;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  background-color: var(--alcove-canvas);
+  color: var(--alcove-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Crisp Apple-style architectural typography helpers */
+.tracking-display {
+  letter-spacing: -1.1px;
+}
+
+.tracking-headline {
+  letter-spacing: -0.6px;
+}
+
+.tracking-title {
+  letter-spacing: -0.25px;
+}
+
+.mail-body-prose {
+  font-size: 15.5px;
+  line-height: 1.6;
+  color: var(--alcove-ink);
+}
+
+/* Subtle architectural scrollbar */
+.alcove-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.alcove-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.alcove-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(110, 110, 115, 0.25);
+  border-radius: 9999px;
+}
+.alcove-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(110, 110, 115, 0.42);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Smooth fade and subtle lift for sheets and transitions */
+@keyframes alcoveFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes alcoveSheetIn {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-fade-in {
+  animation: alcoveFadeIn 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.animate-sheet-in {
+  animation: alcoveSheetIn 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}

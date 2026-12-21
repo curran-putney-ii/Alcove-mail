@@ -1,0 +1,6 @@
+{
+  "name": "Alcove",
+  "description": "Private, invite-only email client with @alcovemail.com addresses synced in real time across web and Android.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

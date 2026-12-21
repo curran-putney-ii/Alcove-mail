@@ -1,0 +1,663 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { collection, limit, onSnapshot, query } from 'firebase/firestore';
+import {
+  Folder,
+  Inbox,
+  Pencil,
+  Settings,
+  Shield,
+  Star,
+} from 'lucide-react';
+import { AlcoveLogo } from './AlcoveLogo';
+import { AvatarCircle } from './AvatarCircle';
+import { MailListPane } from './MailListPane';
+import { MessageReaderPane } from './MessageReaderPane';
+import { ComposeModal } from './ComposeModal';
+import { FoldersScreen } from './FoldersScreen';
+import { AdminConsoleScreen } from './AdminConsoleScreen';
+import { SettingsScreen } from './SettingsScreen';
+import { ConfirmDialog } from './ConfirmDialog';
+import { Toast, type ToastMessage } from './Toast';
+import {
+  batchUpdateMessages,
+  deleteMessagesForever,
+} from '../lib/alcoveService';
+import {
+  db,
+  extractFriendlyFirestoreMessage,
+  handleFirestoreError,
+  OperationType,
+} from '../lib/firebase';
+import {
+  formatFullDateTime,
+  groupMessagesIntoThreads,
+  timestampToMillis,
+} from '../lib/alcoveUtils';
+import type {
+  ComposeInitialState,
+  DirectoryEntry,
+  InviteRecord,
+  MailFolder,
+  MailMessage,
+  MessageThread,
+  NavSection,
+  UserProfile,
+} from '../types/alcove';
+
+interface AlcoveAppShellProps {
+  profile: UserProfile;
+}
+
+const FOLDER_TITLES: Record<MailFolder | 'STARRED', string> = {
+  INBOX: 'Inbox',
+  STARRED: 'Starred',
+  SENT: 'Sent',
+  DRAFTS: 'Drafts',
+  ARCHIVE: 'Archive',
+  TRASH: 'Trash',
+};
+
+export function AlcoveAppShell({ profile }: AlcoveAppShellProps) {
+  const uid = profile.userId;
+  const isAdmin = profile.role === 'ADMIN';
+
+  const [navSection, setNavSection] = useState<NavSection>('MAIL');
+  const [activeFolder, setActiveFolder] = useState<MailFolder>('INBOX');
+  const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
+
+  const [messages, setMessages] = useState<MailMessage[]>([]);
+  const [messagesLoading, setMessagesLoading] = useState(true);
+  const [directory, setDirectory] = useState<DirectoryEntry[]>([]);
+  const [members, setMembers] = useState<UserProfile[]>([]);
+  const [invites, setInvites] = useState<InviteRecord[]>([]);
+
+  const [composeState, setComposeState] = useState<ComposeInitialState | null>(null);
+  const [deleteConfirmThread, setDeleteConfirmThread] = useState<MessageThread | null>(null);
+  const [deletingThread, setDeletingThread] = useState(false);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+
+  const notify = useCallback((text: string, tone: ToastMessage['tone'] = 'default') => {
+    setToast({ id: Date.now(), text, tone });
+  }, []);
+
+  // Real-time mailbox listener
+  useEffect(() => {
+    setMessagesLoading(true);
+    const path = `mailboxes/${uid}/messages`;
+    const q = query(collection(db, 'mailboxes', uid, 'messages'), limit(250));
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        const docs = snapshot.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<MailMessage, 'id'>),
+        }));
+        setMessages(docs);
+        setMessagesLoading(false);
+      },
+      (error) => {
+        setMessagesLoading(false);
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    );
+    return unsubscribe;
+  }, [uid]);
+
+  // Real-time directory listener for autocomplete and avatar colors
+  useEffect(() => {
+    const q = query(collection(db, 'directory'), limit(200));
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        const entries = snapshot.docs
+          .map((d) => d.data() as DirectoryEntry)
+          .sort((a, b) => a.displayName.localeCompare(b.displayName));
+        setDirectory(entries);
+      },
+      (error) => {
+        console.warn('Directory listener warning:', extractFriendlyFirestoreMessage(error));
+      }
+    );
+    return unsubscribe;
+  }, [uid]);
+
+  // Admin-only listeners for /users and /invites
+  useEffect(() => {
+    if (!isAdmin) {
+      setMembers([]);
+      setInvites([]);
+      return;
+    }
+
+    const unsubUsers = onSnapshot(
+      query(collection(db, 'users'), limit(200)),
+      (snapshot) => {
+        const list = snapshot.docs
+          .map((d) => d.data() as UserProfile)
+          .sort((a, b) => a.displayName.localeCompare(b.displayName));
+        setMembers(list);
+      },
+      (error) => {
+        console.warn('Admin users listener warning:', extractFriendlyFirestoreMessage(error));
+      }
+    );
+
+    const unsubInvites = onSnapshot(
+      query(collection(db, 'invites'), limit(200)),
+      (snapshot) => {
+        const list = snapshot.docs
+          .map((d) => ({
+            code: d.id,
+            ...(d.data() as Omit<InviteRecord, 'code'>),
+          }))
+          .sort((a, b) => timestampToMillis(b.createdAt) - timestampToMillis(a.createdAt));
+        setInvites(list);
+      },
+      (error) => {
+        console.warn('Admin invites listener warning:', extractFriendlyFirestoreMessage(error));
+      }
+    );
+
+    return () => {
+      unsubUsers();
+      unsubInvites();
+    };
+  }, [isAdmin, uid]);
+
+  const directoryMap = useMemo(() => {
+    const map = new Map<string, DirectoryEntry>();
+    for (const entry of directory) {
+      map.set(entry.handle.toLowerCase(), entry);
+    }
+    return map;
+  }, [directory]);
+
+  const folderView: MailFolder | 'STARRED' = navSection === 'STARRED' ? 'STARRED' : activeFolder;
+
+  const counts = useMemo(() => {
+    const inboxMsgs = messages.filter((m) => m.folder === 'INBOX');
+    const inboxThreads = groupMessagesIntoThreads(inboxMsgs);
+    const inboxUnread = inboxThreads.filter((t) => t.hasUnread).length;
+    const starred = groupMessagesIntoThreads(
+      messages.filter((m) => m.starred && m.folder !== 'TRASH')
+    ).length;
+    const sent = groupMessagesIntoThreads(messages.filter((m) => m.folder === 'SENT')).length;
+    const drafts = messages.filter((m) => m.folder === 'DRAFTS').length;
+    const archive = groupMessagesIntoThreads(messages.filter((m) => m.folder === 'ARCHIVE')).length;
+    const trash = groupMessagesIntoThreads(messages.filter((m) => m.folder === 'TRASH')).length;
+    return {
+      inboxUnread,
+      inboxTotal: inboxThreads.length,
+      starred,
+      sent,
+      drafts,
+      archive,
+      trash,
+    };
+  }, [messages]);
+
+  const visibleThreads = useMemo(() => {
+    if (folderView === 'STARRED') {
+      return groupMessagesIntoThreads(messages.filter((m) => m.starred && m.folder !== 'TRASH'));
+    }
+    return groupMessagesIntoThreads(messages.filter((m) => m.folder === folderView));
+  }, [messages, folderView]);
+
+  const selectedThread = useMemo(() => {
+    if (!selectedThreadId) return null;
+    const found = visibleThreads.find((t) => t.threadId === selectedThreadId);
+    if (found) return found;
+    // Allow viewing full thread context across non-trash folders when opened
+    return null;
+  }, [visibleThreads, selectedThreadId]);
+
+  // Clear selection when switching nav/folder if thread not in view
+  const switchToMailFolder = (folder: MailFolder | 'STARRED') => {
+    if (folder === 'STARRED') {
+      setNavSection('STARRED');
+    } else {
+      setActiveFolder(folder);
+      setNavSection('MAIL');
+    }
+    setSelectedThreadId(null);
+  };
+
+  const handleSelectThread = async (thread: MessageThread) => {
+    if (folderView === 'DRAFTS') {
+      const draft = thread.latestMessage;
+      setComposeState({
+        mode: 'draft',
+        draftId: draft.id,
+        threadId: draft.threadId,
+        to: draft.recipientEmails,
+        cc: draft.ccEmails,
+        subject: draft.subject,
+        body: draft.body,
+        attachmentName: draft.attachmentName,
+      });
+      return;
+    }
+
+    setSelectedThreadId(thread.threadId);
+    const unreadIds = thread.messages.filter((m) => !m.read).map((m) => m.id);
+    if (unreadIds.length > 0) {
+      try {
+        await batchUpdateMessages(uid, unreadIds, { read: true });
+      } catch (err) {
+        notify(extractFriendlyFirestoreMessage(err), 'error');
+      }
+    }
+  };
+
+  const handleToggleStar = async (thread: MessageThread) => {
+    const nextStarred = !thread.hasStarred;
+    try {
+      await batchUpdateMessages(
+        uid,
+        thread.messages.map((m) => m.id),
+        { starred: nextStarred }
+      );
+    } catch (err) {
+      notify(extractFriendlyFirestoreMessage(err), 'error');
+    }
+  };
+
+  const handleToggleRead = async (thread: MessageThread) => {
+    const nextRead = thread.hasUnread;
+    try {
+      await batchUpdateMessages(
+        uid,
+        thread.messages.map((m) => m.id),
+        { read: nextRead }
+      );
+      notify(nextRead ? 'Marked as read' : 'Marked as unread');
+    } catch (err) {
+      notify(extractFriendlyFirestoreMessage(err), 'error');
+    }
+  };
+
+  const handleArchiveOrRestore = async (thread: MessageThread) => {
+    const isRestore =
+      folderView === 'ARCHIVE' ||
+      folderView === 'TRASH' ||
+      thread.latestMessage.folder === 'ARCHIVE' ||
+      thread.latestMessage.folder === 'TRASH';
+    const nextFolder: MailFolder = isRestore ? 'INBOX' : 'ARCHIVE';
+    try {
+      await batchUpdateMessages(
+        uid,
+        thread.messages.map((m) => m.id),
+        { folder: nextFolder }
+      );
+      if (selectedThreadId === thread.threadId) setSelectedThreadId(null);
+      notify(isRestore ? 'Moved to Inbox' : 'Archived');
+    } catch (err) {
+      notify(extractFriendlyFirestoreMessage(err), 'error');
+    }
+  };
+
+  const handleTrashOrDelete = async (thread: MessageThread) => {
+    const isPermanent = folderView === 'TRASH' || folderView === 'DRAFTS';
+    if (isPermanent) {
+      setDeleteConfirmThread(thread);
+      return;
+    }
+    try {
+      await batchUpdateMessages(
+        uid,
+        thread.messages.map((m) => m.id),
+        { folder: 'TRASH' }
+      );
+      if (selectedThreadId === thread.threadId) setSelectedThreadId(null);
+      notify('Moved to Trash');
+    } catch (err) {
+      notify(extractFriendlyFirestoreMessage(err), 'error');
+    }
+  };
+
+  const handleConfirmDeleteForever = async () => {
+    if (!deleteConfirmThread) return;
+    setDeletingThread(true);
+    try {
+      await deleteMessagesForever(
+        uid,
+        deleteConfirmThread.messages.map((m) => m.id)
+      );
+      if (selectedThreadId === deleteConfirmThread.threadId) setSelectedThreadId(null);
+      setDeleteConfirmThread(null);
+      notify('Deleted forever', 'success');
+    } catch (err) {
+      notify(extractFriendlyFirestoreMessage(err), 'error');
+    } finally {
+      setDeletingThread(false);
+    }
+  };
+
+  const buildQuotedBody = (msg: MailMessage) =>
+    `\n\n—\nOn ${formatFullDateTime(msg.createdAt)}, ${msg.senderName} <${msg.senderEmail}> wrote:\n${msg.body}`;
+
+  const handleReply = (msg: MailMessage) => {
+    const subject = msg.subject.toLowerCase().startsWith('re:')
+      ? msg.subject
+      : `Re: ${msg.subject}`;
+    const target = msg.senderEmail === profile.email ? msg.recipientEmails : msg.senderEmail;
+    setComposeState({
+      mode: 'reply',
+      threadId: msg.threadId,
+      to: target,
+      subject,
+      body: buildQuotedBody(msg),
+    });
+  };
+
+  const handleReplyAll = (msg: MailMessage) => {
+    const subject = msg.subject.toLowerCase().startsWith('re:')
+      ? msg.subject
+      : `Re: ${msg.subject}`;
+    const allTo = Array.from(
+      new Set(
+        [msg.senderEmail, ...msg.recipientEmails.split(',')]
+          .map((e) => e.trim())
+          .filter((e) => e && e.toLowerCase() !== profile.email.toLowerCase())
+      )
+    );
+    const allCc = Array.from(
+      new Set(
+        msg.ccEmails
+          .split(',')
+          .map((e) => e.trim())
+          .filter(
+            (e) =>
+              e &&
+              e.toLowerCase() !== profile.email.toLowerCase() &&
+              !allTo.some((t) => t.toLowerCase() === e.toLowerCase())
+          )
+      )
+    );
+    setComposeState({
+      mode: 'replyAll',
+      threadId: msg.threadId,
+      to: allTo.join(', ') || msg.senderEmail,
+      cc: allCc.join(', '),
+      subject,
+      body: buildQuotedBody(msg),
+    });
+  };
+
+  const handleForward = (msg: MailMessage) => {
+    const subject = msg.subject.toLowerCase().startsWith('fwd:')
+      ? msg.subject
+      : `Fwd: ${msg.subject}`;
+    setComposeState({
+      mode: 'forward',
+      subject,
+      attachmentName: msg.attachmentName,
+      body: `\n\n— Forwarded message —\nFrom: ${msg.senderName} <${msg.senderEmail}>\nDate: ${formatFullDateTime(msg.createdAt)}\nTo: ${msg.recipientEmails}\nSubject: ${msg.subject}\n\n${msg.body}`,
+    });
+  };
+
+  const navItems: {
+    id: NavSection;
+    label: string;
+    icon: typeof Inbox;
+    badge?: number;
+  }[] = [
+    {
+      id: 'MAIL',
+      label: 'Mail',
+      icon: Inbox,
+      badge: counts.inboxUnread > 0 ? counts.inboxUnread : undefined,
+    },
+    { id: 'STARRED', label: 'Starred', icon: Star },
+    { id: 'FOLDERS', label: 'Folders', icon: Folder },
+    ...(isAdmin ? [{ id: 'ADMIN' as const, label: 'Admin', icon: Shield }] : []),
+    { id: 'SETTINGS', label: 'Settings', icon: Settings },
+  ];
+
+  const isMailView = navSection === 'MAIL' || navSection === 'STARRED';
+  const showMobileReader = isMailView && Boolean(selectedThread);
+
+  return (
+    <div className="h-[100dvh] w-full flex overflow-hidden bg-canvas text-ink">
+      {/* Desktop Left Navigation Rail (>= 840px) */}
+      <aside className="hidden min-[840px]:flex w-[224px] shrink-0 flex-col bg-surface border-r border-hairline px-3.5 py-5">
+        <div className="px-2 mb-5">
+          <AlcoveLogo size="md" showWordmark />
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setComposeState({ mode: 'new' })}
+          className="mb-5 h-11 px-4 rounded-[18px] bg-accent hover:bg-accent-hover text-white text-[14.5px] font-medium inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+        >
+          <Pencil className="w-4 h-4" />
+          Compose
+        </button>
+
+        <nav className="flex-1 space-y-1" aria-label="Main navigation">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = navSection === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  if (item.id === 'MAIL') {
+                    setNavSection('MAIL');
+                    setSelectedThreadId(null);
+                  } else if (item.id === 'STARRED') {
+                    setNavSection('STARRED');
+                    setSelectedThreadId(null);
+                  } else {
+                    setNavSection(item.id);
+                    setSelectedThreadId(null);
+                  }
+                }}
+                className={`w-full h-10 px-3 rounded-[12px] flex items-center gap-3 text-[14.5px] font-medium transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-accent-soft text-accent'
+                    : 'text-ink-secondary hover:text-ink hover:bg-surface-subtle'
+                }`}
+              >
+                <Icon className="w-[18px] h-[18px] shrink-0 stroke-[1.85]" />
+                <span className="flex-1 text-left truncate">{item.label}</span>
+                {item.badge !== undefined && (
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[11.5px] font-semibold tabular-nums ${
+                      active ? 'bg-accent text-white' : 'bg-surface-muted text-ink-secondary'
+                    }`}
+                  >
+                    {item.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Bottom Profile Summary */}
+        <button
+          type="button"
+          onClick={() => setNavSection('SETTINGS')}
+          className="mt-4 pt-4 border-t border-hairline flex items-center gap-2.5 px-2 text-left hover:opacity-80 transition-opacity cursor-pointer"
+        >
+          <AvatarCircle
+            name={profile.displayName}
+            email={profile.email}
+            colorIndex={profile.avatarColorIndex}
+            size="sm"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="text-[13px] font-semibold text-ink truncate">
+              {profile.displayName}
+            </div>
+            <div className="text-[11.5px] text-ink-secondary truncate">{profile.email}</div>
+          </div>
+        </button>
+      </aside>
+
+      {/* Main Content Viewport */}
+      <main className="flex-1 min-w-0 h-full overflow-hidden relative">
+        {isMailView && (
+          <div className="h-full w-full grid grid-cols-1 min-[840px]:grid-cols-[minmax(320px,45%)_1fr]">
+            {/* List Pane */}
+            <div
+              className={`h-full min-w-0 border-r border-hairline overflow-hidden ${
+                showMobileReader ? 'hidden min-[840px]:block' : 'block'
+              }`}
+            >
+              <MailListPane
+                title={FOLDER_TITLES[folderView]}
+                folderView={folderView}
+                threads={visibleThreads}
+                selectedThreadId={selectedThread?.threadId || null}
+                currentUserEmail={profile.email}
+                directoryMap={directoryMap}
+                loading={messagesLoading}
+                onSelectThread={handleSelectThread}
+                onToggleStar={handleToggleStar}
+                onToggleRead={handleToggleRead}
+                onArchiveOrRestore={handleArchiveOrRestore}
+                onTrashOrDelete={handleTrashOrDelete}
+              />
+            </div>
+
+            {/* Reader Pane */}
+            <div
+              className={`h-full min-w-0 overflow-hidden ${
+                showMobileReader ? 'block' : 'hidden min-[840px]:block'
+              }`}
+            >
+              <MessageReaderPane
+                thread={selectedThread}
+                folderView={folderView}
+                directoryMap={directoryMap}
+                onBack={() => setSelectedThreadId(null)}
+                onToggleStar={handleToggleStar}
+                onToggleRead={handleToggleRead}
+                onArchiveOrRestore={handleArchiveOrRestore}
+                onTrashOrDelete={handleTrashOrDelete}
+                onReply={handleReply}
+                onReplyAll={handleReplyAll}
+                onForward={handleForward}
+              />
+            </div>
+          </div>
+        )}
+
+        {navSection === 'FOLDERS' && (
+          <FoldersScreen
+            profile={profile}
+            counts={counts}
+            onOpenFolder={switchToMailFolder}
+          />
+        )}
+
+        {navSection === 'ADMIN' && isAdmin && (
+          <AdminConsoleScreen
+            currentAdmin={profile}
+            members={members}
+            invites={invites}
+            onMessageMember={(email) =>
+              setComposeState({ mode: 'new', to: email })
+            }
+            onNotify={notify}
+          />
+        )}
+
+        {navSection === 'SETTINGS' && (
+          <SettingsScreen profile={profile} onNotify={notify} />
+        )}
+
+        {/* Mobile Floating Compose Pill */}
+        {isMailView && !showMobileReader && (
+          <button
+            type="button"
+            onClick={() => setComposeState({ mode: 'new' })}
+            className="min-[840px]:hidden fixed right-5 bottom-[76px] z-30 h-12 px-5 rounded-[18px] bg-accent hover:bg-accent-hover text-white text-[14.5px] font-medium inline-flex items-center gap-2 shadow-[0_8px_24px_rgba(0,113,227,0.3)] transition-transform active:scale-95 cursor-pointer"
+          >
+            <Pencil className="w-4 h-4" />
+            Compose
+          </button>
+        )}
+      </main>
+
+      {/* Mobile Bottom Navigation Bar (< 840px) */}
+      {!showMobileReader && (
+        <nav
+          aria-label="Mobile navigation"
+          className="min-[840px]:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-surface/95 backdrop-blur-md border-t border-hairline flex items-center justify-around px-2 pb-[env(safe-area-inset-bottom)]"
+        >
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = navSection === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setNavSection(item.id);
+                  setSelectedThreadId(null);
+                }}
+                className={`relative flex-1 h-12 rounded-[12px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                  active ? 'text-accent' : 'text-ink-secondary'
+                }`}
+              >
+                <div className="relative">
+                  <Icon className="w-[20px] h-[20px] stroke-[1.8]" />
+                  {item.badge !== undefined && (
+                    <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-accent text-white text-[10px] font-semibold tabular-nums flex items-center justify-center">
+                      {item.badge > 99 ? '99+' : item.badge}
+                    </span>
+                  )}
+                </div>
+                <span className="truncate">{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      )}
+
+      {/* Compose Sheet */}
+      {composeState && (
+        <ComposeModal
+          sender={profile}
+          directory={directory}
+          initial={composeState}
+          onClose={() => setComposeState(null)}
+          onSent={(count) => {
+            setComposeState(null);
+            notify(count === 1 ? 'Message sent' : `Sent to ${count} recipients`, 'success');
+          }}
+          onDraftSaved={() => {
+            setComposeState(null);
+            notify('Draft saved');
+          }}
+          onDraftDiscarded={() => {
+            setComposeState(null);
+            notify('Draft discarded');
+          }}
+        />
+      )}
+
+      {/* Delete Forever Confirmation */}
+      <ConfirmDialog
+        open={Boolean(deleteConfirmThread)}
+        title={folderView === 'DRAFTS' ? 'Discard draft?' : 'Delete forever?'}
+        description={
+          folderView === 'DRAFTS'
+            ? 'This draft will be permanently removed.'
+            : 'Messages deleted permanently cannot be recovered.'
+        }
+        confirmLabel={folderView === 'DRAFTS' ? 'Discard' : 'Delete Forever'}
+        destructive
+        busy={deletingThread}
+        onConfirm={handleConfirmDeleteForever}
+        onCancel={() => setDeleteConfirmThread(null)}
+      />
+
+      <Toast toast={toast} onDismiss={() => setToast(null)} />
+    </div>
+  );
+}
