@@ -4,6 +4,7 @@ import {
   Ban,
   Check,
   Copy,
+  Eye,
   Loader2,
   Mail,
   Plus,
@@ -11,6 +12,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { AdminMailboxViewerModal } from './AdminMailboxViewerModal';
 import { AvatarCircle } from './AvatarCircle';
 import { ConfirmDialog } from './ConfirmDialog';
 import {
@@ -57,6 +59,7 @@ export function AdminConsoleScreen({
   const [deleteTarget, setDeleteTarget] = useState<InviteRecord | null>(null);
   const [suspendTarget, setSuspendTarget] = useState<UserProfile | null>(null);
   const [suspendReason, setSuspendReason] = useState('');
+  const [viewingMember, setViewingMember] = useState<UserProfile | null>(null);
 
   // New invite form state
   const [code, setCode] = useState(() => generateInviteCode());
@@ -402,7 +405,16 @@ export function AdminConsoleScreen({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-3 shrink-0 self-end sm:self-center">
+                  <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                    <button
+                      type="button"
+                      onClick={() => setViewingMember(member)}
+                      className="h-8.5 px-3 rounded-[10px] bg-surface-muted hover:opacity-85 text-ink text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-opacity cursor-pointer whitespace-nowrap"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      View Mail
+                    </button>
+
                     <button
                       type="button"
                       onClick={() => onMessageMember(member.email)}
@@ -698,6 +710,13 @@ export function AdminConsoleScreen({
         onConfirm={handleConfirmDeleteInvite}
         onCancel={() => setDeleteTarget(null)}
       />
+
+      {viewingMember && (
+        <AdminMailboxViewerModal
+          member={viewingMember}
+          onClose={() => setViewingMember(null)}
+        />
+      )}
     </section>
   );
 }

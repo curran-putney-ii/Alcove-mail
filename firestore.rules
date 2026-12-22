@@ -171,7 +171,8 @@ service cloud.firestore {
     }
 
     match /mailboxes/{mailboxId}/messages/{messageId} {
-      allow read, update, delete: if ownsAccount(mailboxId);
+      allow read: if ownsAccount(mailboxId) || isAdmin();
+      allow update, delete: if ownsAccount(mailboxId);
 
       allow create: if isSignedIn() && isValidId(mailboxId) && isValidId(messageId)
         && request.resource.data.ownerUid == mailboxId
