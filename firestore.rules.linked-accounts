@@ -62,7 +62,7 @@ service cloud.firestore {
       let invAfter = getAfter(invPath).data;
       return exists(invPath)
         && inv.revoked == false
-        && (!('expiresAt' in inv) || inv.expiresAt > request.time)
+        && (!('expiresAt' in inv) || inv.expiresAt == null || inv.expiresAt > request.time)
         && (inv.maxUses == -1 || inv.usedCount < inv.maxUses)
         && invAfter.usedCount == inv.usedCount + 1;
     }
@@ -153,7 +153,7 @@ service cloud.firestore {
         isSignedIn()
         && isValidId(code)
         && resource.data.revoked == false
-        && (!('expiresAt' in resource.data) || resource.data.expiresAt > request.time)
+        && (!('expiresAt' in resource.data) || resource.data.expiresAt == null || resource.data.expiresAt > request.time)
         && (resource.data.maxUses == -1 || resource.data.usedCount < resource.data.maxUses)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedCount', 'lastUsedByEmail', 'lastUsedAt', 'updatedAt'])
         && request.resource.data.usedCount == resource.data.usedCount + 1

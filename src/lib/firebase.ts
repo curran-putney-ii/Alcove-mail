@@ -72,7 +72,9 @@ export function extractFriendlyFirestoreMessage(error: unknown): string {
     const parsed = JSON.parse(raw) as Partial<FirestoreErrorInfo>;
     if (parsed.error) {
       if (parsed.error.toLowerCase().includes('permission')) {
-        return 'You do not have permission to perform this action.';
+        return parsed.path
+          ? `Permission denied (${parsed.path}). Make sure the updated Firestore rules are published.`
+          : 'You do not have permission to perform this action.';
       }
       if (parsed.error.toLowerCase().includes('quota')) {
         return 'Daily database quota exceeded. Please try again tomorrow.';
