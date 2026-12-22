@@ -1,7 +1,7 @@
 import type { Timestamp } from 'firebase/firestore';
 
 export type UserRole = 'ADMIN' | 'MEMBER';
-export type MailFolder = 'INBOX' | 'SENT' | 'DRAFTS' | 'ARCHIVE' | 'TRASH';
+export type MailFolder = 'INBOX' | 'SENT' | 'DRAFTS' | 'SPAM' | 'ARCHIVE' | 'TRASH';
 export type NavSection = 'MAIL' | 'STARRED' | 'FOLDERS' | 'ADMIN' | 'SETTINGS';
 export type ThemePreference = 'light' | 'dark' | 'system';
 
@@ -113,3 +113,85 @@ export interface ComposeInitialState {
 }
 
 export type InviteStatus = 'Active' | 'Used' | 'Revoked' | 'Expired';
+
+export interface BlockedSender {
+  id: string;
+  senderEmail: string;
+  senderName?: string;
+  reason?: string;
+  createdAt?: Timestamp | null;
+}
+
+export type SafetyReportReason = 'PHISHING' | 'SPAM' | 'HARASSMENT' | 'IMPERSONATION';
+export type SafetyReportStatus = 'OPEN' | 'RESOLVED' | 'DISMISSED';
+
+export interface SafetyReport {
+  id: string;
+  reporterUid: string;
+  reporterEmail: string;
+  reporterName: string;
+  reportedSenderUid: string;
+  reportedSenderEmail: string;
+  reportedSenderName: string;
+  messageId: string;
+  threadId: string;
+  subject: string;
+  bodySnippet: string;
+  reason: SafetyReportReason;
+  details: string;
+  status: SafetyReportStatus;
+  adminNote?: string;
+  quarantineId?: string;
+  resolvedByEmail?: string;
+  resolvedAt?: Timestamp | null;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export type QuarantineStatus = 'QUARANTINED' | 'RELEASED';
+
+export interface QuarantineItem {
+  id: string;
+  threadId: string;
+  senderUid: string;
+  senderEmail: string;
+  senderName: string;
+  recipientEmails: string;
+  ccEmails: string;
+  subject: string;
+  body: string;
+  snippet: string;
+  attachmentName?: string;
+  reason: SafetyReportReason;
+  sourceReportId?: string;
+  status: QuarantineStatus;
+  pulledFromCount: number;
+  quarantinedByEmail: string;
+  quarantinedAt?: Timestamp | null;
+  releasedByEmail?: string;
+  releasedAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface QuarantineCopy {
+  id: string;
+  ownerUid: string;
+  ownerEmail: string;
+  originalMessageId: string;
+  originalFolder: MailFolder;
+  originalRead: boolean;
+  originalStarred: boolean;
+  threadId: string;
+  senderUid: string;
+  senderEmail: string;
+  senderName: string;
+  recipientEmails: string;
+  ccEmails: string;
+  subject: string;
+  body: string;
+  snippet: string;
+  attachmentName?: string;
+  isAutoReply?: boolean;
+  originalCreatedAt?: Timestamp | null;
+}
+

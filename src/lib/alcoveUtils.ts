@@ -260,3 +260,32 @@ export function formatDisplayNameFromEmails(
   }
   return message.senderName || message.senderEmail.replace(/@alcovemail\.com$/, '');
 }
+
+export function normalizeSenderKey(email: string): string {
+  return email
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, '_')
+    .slice(0, 100);
+}
+
+const PHISHING_PATTERNS: RegExp[] = [
+  /\b(verify|confirm|suspend(ed)?|lock(ed)?|deactivat(e|ed))\b.{0,30}\b(account|password|login|identity|payment)\b/i,
+  /\b(password|passcode|verification code|one[- ]time code|2fa|ssn|social security|credit card|bank account|wire transfer|gift card|crypto wallet|seed phrase)\b/i,
+  /\b(urgent action required|act immediately|final notice|click (here|below) (immediately|now))\b/i,
+];
+
+export function detectPhishingSignals(subject: string, body: string): boolean {
+  const sample = `${subject}\n${body}`.slice(0, 4000);
+  let hits = 0;
+  for (const pattern of PHISHING_PATTERNS) {
+    if (pattern.test(sample)) {
+      hits += 1;
+      if (hits >= 1 && /\b(password|passcode|verification code|one[- ]time code|ssn|social security|credit card|bank account|wire transfer|gift card|seed phrase)\b/i.test(sample)) {
+        return true;
+      }
+    }
+  }
+  return hits >= 2;
+}
+

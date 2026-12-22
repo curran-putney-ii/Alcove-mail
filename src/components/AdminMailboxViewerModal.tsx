@@ -9,6 +9,7 @@ import {
   RefreshCw,
   Search,
   Send,
+  ShieldAlert,
   X,
 } from 'lucide-react';
 import { AvatarCircle } from './AvatarCircle';
@@ -23,6 +24,7 @@ import type { MailMessage, UserProfile } from '../types/alcove';
 interface AdminMailboxViewerModalProps {
   member: UserProfile;
   onClose: () => void;
+  onQuarantineMessage?: (message: MailMessage) => void;
 }
 
 type AuditFilter = 'ALL' | 'INBOX' | 'SENT' | 'OTHER';
@@ -31,11 +33,16 @@ const FOLDER_LABEL: Record<string, string> = {
   INBOX: 'Received',
   SENT: 'Sent',
   DRAFTS: 'Draft',
+  SPAM: 'Spam',
   ARCHIVE: 'Archived',
   TRASH: 'Trash',
 };
 
-export function AdminMailboxViewerModal({ member, onClose }: AdminMailboxViewerModalProps) {
+export function AdminMailboxViewerModal({
+  member,
+  onClose,
+  onQuarantineMessage,
+}: AdminMailboxViewerModalProps) {
   const [messages, setMessages] = useState<MailMessage[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -331,9 +338,23 @@ export function AdminMailboxViewerModal({ member, onClose }: AdminMailboxViewerM
                         {formatFullDateTime(selectedMessage.createdAt)}
                       </span>
                     </div>
-                    <h3 className="text-[22px] font-bold tracking-headline text-ink leading-snug">
-                      {selectedMessage.subject || '(No subject)'}
-                    </h3>
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <h3 className="text-[22px] font-bold tracking-headline text-ink leading-snug">
+                        {selectedMessage.subject || '(No subject)'}
+                      </h3>
+                      {onQuarantineMessage &&
+                        selectedMessage.folder !== 'DRAFTS' &&
+                        selectedMessage.senderUid !== 'alcove-system' && (
+                          <button
+                            type="button"
+                            onClick={() => onQuarantineMessage(selectedMessage)}
+                            className="h-8.5 px-3 rounded-[10px] bg-status-destructive/12 hover:bg-status-destructive/20 text-status-destructive text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            <ShieldAlert className="w-3.5 h-3.5" />
+                            Quarantine from All
+                          </button>
+                        )}
+                    </div>
                   </div>
 
                   <div className="mx-6 mb-5 px-4 py-3 rounded-[12px] bg-surface-subtle text-[13px] text-ink-secondary space-y-1">

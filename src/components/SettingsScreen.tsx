@@ -2,11 +2,13 @@ import React, { useEffect, useState } from 'react';
 import { signOut } from 'firebase/auth';
 import { Check, Cloud, Loader2, LogOut, Monitor, Moon, Plus, Sun } from 'lucide-react';
 import { AvatarCircle } from './AvatarCircle';
+import { BlockedSendersCard } from './BlockedSendersCard';
 import { MailPreferencesSections } from './MailPreferencesSections';
 import { useTheme } from '../context/ThemeContext';
 import { updateMemberDisplayName } from '../lib/alcoveService';
 import { auth, extractFriendlyFirestoreMessage } from '../lib/firebase';
 import type {
+  BlockedSender,
   EmailTemplate,
   MailboxPreferences,
   ThemePreference,
@@ -18,6 +20,7 @@ interface SettingsScreenProps {
   accounts: UserProfile[];
   preferences: MailboxPreferences;
   templates: EmailTemplate[];
+  blockedSenders: BlockedSender[];
   onSwitchAccount: (accountId: string) => void;
   onOpenAddAccount: () => void;
   onNotify: (text: string, tone?: 'default' | 'success' | 'error') => void;
@@ -28,6 +31,7 @@ export function SettingsScreen({
   accounts,
   preferences,
   templates,
+  blockedSenders,
   onSwitchAccount,
   onOpenAddAccount,
   onNotify,
@@ -183,6 +187,13 @@ export function SettingsScreen({
           mailboxId={profile.userId}
           preferences={preferences}
           templates={templates}
+          onNotify={onNotify}
+        />
+
+        <BlockedSendersCard
+          mailboxId={profile.userId}
+          currentEmail={profile.email}
+          blockedSenders={blockedSenders}
           onNotify={onNotify}
         />
 

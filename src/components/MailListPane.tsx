@@ -47,6 +47,10 @@ const EMPTY_COPY: Record<MailFolder | 'STARRED', { title: string; subtitle: stri
     title: 'No drafts saved',
     subtitle: 'Unfinished messages you save will wait safely right here.',
   },
+  SPAM: {
+    title: 'No spam messages',
+    subtitle: 'Suspicious or blocked mail will be tucked away safely here.',
+  },
   ARCHIVE: {
     title: 'Archive is empty',
     subtitle: 'Archived conversations stay out of your inbox and remain searchable.',
@@ -97,7 +101,8 @@ export function MailListPane({
   }, [threads, filterMode, queryText]);
 
   const emptyState = EMPTY_COPY[folderView];
-  const isTrashOrArchive = folderView === 'TRASH' || folderView === 'ARCHIVE';
+  const isTrashOrArchive =
+    folderView === 'TRASH' || folderView === 'ARCHIVE' || folderView === 'SPAM';
 
   return (
     <section className="h-full flex flex-col bg-surface min-w-0">

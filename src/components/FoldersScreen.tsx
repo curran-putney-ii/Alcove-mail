@@ -4,6 +4,7 @@ import {
   FileText,
   Inbox,
   Send,
+  ShieldAlert,
   Star,
   Trash2,
 } from 'lucide-react';
@@ -18,6 +19,7 @@ interface FoldersScreenProps {
     starred: number;
     sent: number;
     drafts: number;
+    spam: number;
     archive: number;
     trash: number;
   };
@@ -42,6 +44,7 @@ export function FoldersScreen({ profile, counts, onOpenFolder }: FoldersScreenPr
     { id: 'STARRED', label: 'Starred', icon: Star, count: counts.starred },
     { id: 'SENT', label: 'Sent', icon: Send, count: counts.sent },
     { id: 'DRAFTS', label: 'Drafts', icon: FileText, count: counts.drafts },
+    { id: 'SPAM', label: 'Spam', icon: ShieldAlert, count: counts.spam },
     { id: 'ARCHIVE', label: 'Archive', icon: Archive, count: counts.archive },
     { id: 'TRASH', label: 'Trash', icon: Trash2, count: counts.trash },
   ];

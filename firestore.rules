@@ -121,7 +121,9 @@ service cloud.firestore {
         )
       );
 
-      allow delete: if false;
+      allow delete: if isAdmin() && isValidId(accountId)
+        && accountId != request.auth.uid
+        && (resource.data.role != 'ADMIN' || isBootstrapAdmin());
     }
 
     match /directory/{handle} {
@@ -150,7 +152,7 @@ service cloud.firestore {
         )
       );
 
-      allow delete: if false;
+      allow delete: if isAdmin();
     }
 
     match /invites/{code} {
@@ -172,12 +174,14 @@ service cloud.firestore {
 
     match /mailboxes/{mailboxId}/messages/{messageId} {
       allow read: if ownsAccount(mailboxId) || isAdmin();
-      allow update, delete: if ownsAccount(mailboxId);
+      allow update: if ownsAccount(mailboxId);
+      allow delete: if ownsAccount(mailboxId) || isAdmin();
 
       allow create: if isSignedIn() && isValidId(mailboxId) && isValidId(messageId)
         && request.resource.data.ownerUid == mailboxId
         && (
           ownsAccountAfter(mailboxId)
+          || isAdmin()
           || (
             request.resource.data.folder == 'INBOX'
             && request.resource.data.read == false
@@ -189,17 +193,58 @@ service cloud.firestore {
 
     match /mailboxes/{mailboxId}/settings/{docId} {
       allow get, create, update: if ownsAccount(mailboxId) && isValidId(docId);
-      allow delete: if false;
+      allow delete: if isAdmin() && isValidId(docId);
     }
 
     match /mailboxes/{mailboxId}/templates/{templateId} {
-      allow list: if ownsAccount(mailboxId);
-      allow get, create, update, delete: if ownsAccount(mailboxId) && isValidId(templateId);
+      allow list: if ownsAccount(mailboxId) || isAdmin();
+      allow get, create, update: if ownsAccount(mailboxId) && isValidId(templateId);
+      allow delete: if (ownsAccount(mailboxId) || isAdmin()) && isValidId(templateId);
     }
 
     match /mailboxes/{mailboxId}/autoReplies/{replyKey} {
-      allow list: if ownsAccount(mailboxId);
-      allow get, create, update, delete: if ownsAccount(mailboxId) && isValidId(replyKey);
+      allow list: if ownsAccount(mailboxId) || isAdmin();
+      allow get, create, update: if ownsAccount(mailboxId) && isValidId(replyKey);
+      allow delete: if (ownsAccount(mailboxId) || isAdmin()) && isValidId(replyKey);
+    }
+
+    match /mailboxes/{mailboxId}/blocked/{blockKey} {
+      allow list: if ownsAccount(mailboxId) || isAdmin();
+      allow get: if ownsAccount(mailboxId) && isValidId(blockKey);
+      allow create, update: if ownsAccount(mailboxId) && isValidId(blockKey)
+        && request.resource.data.senderEmail is string
+        && request.resource.data.senderEmail.size() >= 3
+        && request.resource.data.senderEmail.size() <= 120;
+      allow delete: if (ownsAccount(mailboxId) || isAdmin()) && isValidId(blockKey);
+    }
+
+    match /safetyReports/{reportId} {
+      allow get, list: if isAdmin();
+      allow create: if isSignedIn() && isValidId(reportId)
+        && ownsAccount(request.resource.data.reporterUid)
+        && request.resource.data.status == 'OPEN'
+        && request.resource.data.reason in ['PHISHING', 'SPAM', 'HARASSMENT', 'IMPERSONATION']
+        && request.resource.data.reportedSenderEmail is string
+        && request.resource.data.reportedSenderEmail.size() >= 3
+        && request.resource.data.reportedSenderEmail.size() <= 120
+        && request.resource.data.subject is string
+        && request.resource.data.subject.size() <= 200
+        && request.resource.data.details is string
+        && request.resource.data.details.size() <= 500
+        && request.resource.data.bodySnippet is string
+        && request.resource.data.bodySnippet.size() <= 600;
+      allow update: if isAdmin() && isValidId(reportId)
+        && request.resource.data.status in ['OPEN', 'RESOLVED', 'DISMISSED']
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'adminNote', 'quarantineId', 'resolvedByEmail', 'resolvedAt', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(reportId);
+    }
+
+    match /quarantine/{quarantineId} {
+      allow get, list, create, update, delete: if isAdmin() && isValidId(quarantineId);
+
+      match /copies/{copyId} {
+        allow get, list, create, update, delete: if isAdmin() && isValidId(quarantineId) && isValidId(copyId);
+      }
     }
   }
 }

@@ -12,6 +12,7 @@ import {
   setDoc,
   Timestamp,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import {
@@ -39,6 +40,10 @@ import type {
   MailboxPreferences,
   MailFolder,
   MailMessage,
+  QuarantineCopy,
+  QuarantineItem,
+  SafetyReportReason,
+  SafetyReportStatus,
   UserProfile,
 } from '../types/alcove';
 
@@ -893,6 +898,465 @@ export function formatWithSignature(
   const sigBlock = `-- \n${sig}`;
   if (!body.trim()) return `\n\n${sigBlock}`;
   return `${body}\n\n${sigBlock}`;
+}
+
+// --- Admin Account Deletion ---
+
+export async function deleteMemberAccount(member: UserProfile): Promise<void> {
+  const mailboxId = member.userId;
+
+  // Clean up subcollections in safe chunks (<= 400 per batch)
+  const subcollections = ['messages', 'templates', 'autoReplies', 'blocked'];
+  for (const sub of subcollections) {
+    let safetyCounter = 0;
+    while (safetyCounter < 20) {
+      safetyCounter += 1;
+      const snap = await getDocs(query(collection(db, 'mailboxes', mailboxId, sub), limit(400)));
+      if (snap.empty) break;
+      const batch = writeBatch(db);
+      for (const docSnap of snap.docs) {
+        batch.delete(docSnap.ref);
+      }
+      try {
+        await batch.commit();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, `mailboxes/${mailboxId}/${sub}`);
+      }
+      if (snap.size < 400) break;
+    }
+  }
+
+  // Delete settings doc, directory handle, and user profile in one final batch
+  const finalBatch = writeBatch(db);
+  finalBatch.delete(doc(db, 'mailboxes', mailboxId, 'settings', 'preferences'));
+  if (member.handle) {
+    finalBatch.delete(doc(db, 'directory', member.handle));
+  }
+  finalBatch.delete(doc(db, 'users', mailboxId));
+
+  try {
+    await finalBatch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `users/${mailboxId}`);
+  }
+}
+
+// --- Blocked Senders ---
+
+export async function blockSender(params: {
+  mailboxId: string;
+  senderEmail: string;
+  senderName?: string;
+  reason?: string;
+}): Promise<string> {
+  const cleanEmail = params.senderEmail.trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    throw new Error('Enter a valid email address to block.');
+  }
+  const key = senderEmailToKey(cleanEmail);
+  const path = `mailboxes/${params.mailboxId}/blocked/${key}`;
+  const payload: Record<string, unknown> = {
+    senderEmail: cleanEmail.slice(0, 120),
+    senderName: (params.senderName || '').trim().slice(0, 80),
+    reason: (params.reason || '').trim().slice(0, 160),
+    createdAt: serverTimestamp(),
+  };
+  try {
+    await setDoc(doc(db, 'mailboxes', params.mailboxId, 'blocked', key), payload);
+    return key;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function unblockSender(mailboxId: string, blockIdOrEmail: string): Promise<void> {
+  const key = blockIdOrEmail.includes('@') ? senderEmailToKey(blockIdOrEmail) : blockIdOrEmail;
+  const path = `mailboxes/${mailboxId}/blocked/${key}`;
+  try {
+    await deleteDoc(doc(db, 'mailboxes', mailboxId, 'blocked', key));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// --- Safety Reports (Phishing / Spam / Harassment / Impersonation) ---
+
+export async function submitSafetyReport(params: {
+  reporter: UserProfile;
+  message: MailMessage;
+  reason: SafetyReportReason;
+  details: string;
+  moveToSpam: boolean;
+  blockThisSender: boolean;
+}): Promise<string> {
+  const reportId = generateMessageId();
+  const path = `safetyReports/${reportId}`;
+  const payload = {
+    reporterUid: params.reporter.userId,
+    reporterEmail: params.reporter.email.slice(0, 120),
+    reporterName: params.reporter.displayName.slice(0, 80),
+    reportedSenderUid: (params.message.senderUid || '').slice(0, 128),
+    reportedSenderEmail: params.message.senderEmail.trim().toLowerCase().slice(0, 120),
+    reportedSenderName: (params.message.senderName || '').slice(0, 80),
+    messageId: params.message.id.slice(0, 128),
+    threadId: (params.message.threadId || params.message.id).slice(0, 128),
+    subject: (params.message.subject || '(No subject)').slice(0, 200),
+    bodySnippet: (params.message.body || '').replace(/\s+/g, ' ').trim().slice(0, 600),
+    reason: params.reason,
+    details: params.details.trim().slice(0, 500),
+    status: 'OPEN' as SafetyReportStatus,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'safetyReports', reportId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+
+  if (params.blockThisSender && params.message.senderEmail) {
+    await blockSender({
+      mailboxId: params.reporter.userId,
+      senderEmail: params.message.senderEmail,
+      senderName: params.message.senderName,
+      reason: `Reported as ${params.reason.toLowerCase()}`,
+    });
+  }
+
+  if (params.moveToSpam) {
+    await updateMessageFields(params.reporter.userId, params.message.id, {
+      folder: 'SPAM',
+      read: true,
+    });
+  }
+
+  return reportId;
+}
+
+export async function updateSafetyReportStatus(params: {
+  reportId: string;
+  status: SafetyReportStatus;
+  adminEmail: string;
+  adminNote?: string;
+}): Promise<void> {
+  const path = `safetyReports/${params.reportId}`;
+  const payload: Record<string, unknown> = {
+    status: params.status,
+    updatedAt: serverTimestamp(),
+  };
+  if (params.adminNote !== undefined) {
+    payload.adminNote = params.adminNote.trim().slice(0, 300);
+  }
+  if (params.status === 'OPEN') {
+    payload.resolvedByEmail = deleteField();
+    payload.resolvedAt = deleteField();
+  } else {
+    payload.resolvedByEmail = params.adminEmail.slice(0, 120);
+    payload.resolvedAt = serverTimestamp();
+  }
+  try {
+    await updateDoc(doc(db, 'safetyReports', params.reportId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteSafetyReport(reportId: string): Promise<void> {
+  const path = `safetyReports/${reportId}`;
+  try {
+    await deleteDoc(doc(db, 'safetyReports', reportId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// --- Domain-Wide Phishing Quarantine & Release ---
+
+export async function quarantineMessageAcrossMailboxes(params: {
+  admin: UserProfile;
+  members: UserProfile[];
+  threadId: string;
+  messageId?: string;
+  senderUid: string;
+  senderEmail: string;
+  senderName: string;
+  subject: string;
+  fallbackBody: string;
+  reason: SafetyReportReason;
+  sourceReportId?: string;
+}): Promise<{ quarantineId: string; pulledCount: number }> {
+  const targetSender = params.senderEmail.trim().toLowerCase();
+  const targetSubject = (params.subject || '').trim();
+  const matchedMap = new Map<string, { ownerUid: string; ownerEmail: string; id: string; data: Omit<MailMessage, 'id'> }>();
+
+  // Scan every mailbox for copies matching this reported email (no composite index needed)
+  for (const member of params.members) {
+    const uid = member.userId;
+    try {
+      const bySenderSnap = await getDocs(
+        query(
+          collection(db, 'mailboxes', uid, 'messages'),
+          where('senderEmail', '==', targetSender),
+          limit(200)
+        )
+      );
+      for (const docSnap of bySenderSnap.docs) {
+        const data = docSnap.data() as Omit<MailMessage, 'id'>;
+        if (data.folder === 'DRAFTS') continue;
+        const msgSubject = (data.subject || '').trim();
+        const isMatch =
+          (params.messageId && docSnap.id === params.messageId) ||
+          (params.threadId && data.threadId === params.threadId && msgSubject === targetSubject) ||
+          (targetSubject !== '' && msgSubject === targetSubject);
+        if (isMatch) {
+          matchedMap.set(`${uid}/${docSnap.id}`, {
+            ownerUid: uid,
+            ownerEmail: data.ownerEmail || member.email,
+            id: docSnap.id,
+            data,
+          });
+        }
+      }
+    } catch (error) {
+      console.warn(`Quarantine scan skipped for ${member.email}:`, error);
+    }
+
+    if (params.threadId) {
+      try {
+        const byThreadSnap = await getDocs(
+          query(
+            collection(db, 'mailboxes', uid, 'messages'),
+            where('threadId', '==', params.threadId),
+            limit(50)
+          )
+        );
+        for (const docSnap of byThreadSnap.docs) {
+          const key = `${uid}/${docSnap.id}`;
+          if (matchedMap.has(key)) continue;
+          const data = docSnap.data() as Omit<MailMessage, 'id'>;
+          if (data.folder === 'DRAFTS') continue;
+          const msgSender = (data.senderEmail || '').trim().toLowerCase();
+          const msgSubject = (data.subject || '').trim();
+          const isMatch =
+            (params.messageId && docSnap.id === params.messageId) ||
+            (msgSender === targetSender && msgSubject === targetSubject);
+          if (isMatch) {
+            matchedMap.set(key, {
+              ownerUid: uid,
+              ownerEmail: data.ownerEmail || member.email,
+              id: docSnap.id,
+              data,
+            });
+          }
+        }
+      } catch (error) {
+        console.warn(`Quarantine thread scan skipped for ${member.email}:`, error);
+      }
+    }
+  }
+
+  const pulledList = Array.from(matchedMap.values());
+  const sample = pulledList[0]?.data;
+  const quarantineId = generateMessageId();
+  const now = serverTimestamp();
+
+  const recipientSet = new Set<string>();
+  const ccSet = new Set<string>();
+  for (const item of pulledList) {
+    for (const addr of parseRecipientList(item.data.recipientEmails || '')) {
+      recipientSet.add(addr);
+    }
+    for (const addr of parseRecipientList(item.data.ccEmails || '')) {
+      ccSet.add(addr);
+    }
+  }
+
+  const qPayload: Record<string, unknown> = {
+    threadId: sample?.threadId || params.threadId || quarantineId,
+    senderUid: sample?.senderUid || params.senderUid,
+    senderEmail: sample?.senderEmail || targetSender,
+    senderName: sample?.senderName || params.senderName || targetSender,
+    recipientEmails: Array.from(recipientSet).join(', ') || sample?.recipientEmails || '',
+    ccEmails: Array.from(ccSet).join(', ') || sample?.ccEmails || '',
+    subject: sample?.subject || params.subject || '(No subject)',
+    body: sample?.body || params.fallbackBody || '',
+    snippet: createSnippet(sample?.body || params.fallbackBody || ''),
+    reason: params.reason,
+    status: 'QUARANTINED',
+    pulledFromCount: pulledList.length,
+    quarantinedByEmail: params.admin.email,
+    quarantinedAt: now,
+    updatedAt: now,
+  };
+  if (sample?.attachmentName) {
+    qPayload.attachmentName = sample.attachmentName;
+  }
+  if (params.sourceReportId) {
+    qPayload.sourceReportId = params.sourceReportId;
+  }
+
+  try {
+    await setDoc(doc(db, 'quarantine', quarantineId), qPayload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `quarantine/${quarantineId}`);
+  }
+
+  // Write copy snapshots and delete live mailbox messages in chunks (<= 180 copies per batch = 360 ops)
+  const chunkSize = 180;
+  for (let i = 0; i < pulledList.length; i += chunkSize) {
+    const chunk = pulledList.slice(i, i + chunkSize);
+    const batch = writeBatch(db);
+    for (const item of chunk) {
+      const copyId = generateMessageId();
+      const copyPayload: Record<string, unknown> = {
+        ownerUid: item.ownerUid,
+        ownerEmail: item.ownerEmail,
+        originalMessageId: item.id,
+        originalFolder: item.data.folder,
+        originalRead: Boolean(item.data.read),
+        originalStarred: Boolean(item.data.starred),
+        threadId: item.data.threadId || params.threadId,
+        senderUid: item.data.senderUid || params.senderUid,
+        senderEmail: item.data.senderEmail || targetSender,
+        senderName: item.data.senderName || params.senderName,
+        recipientEmails: item.data.recipientEmails || '',
+        ccEmails: item.data.ccEmails || '',
+        subject: item.data.subject || params.subject || '(No subject)',
+        body: item.data.body || '',
+        snippet: item.data.snippet || createSnippet(item.data.body || ''),
+      };
+      if (item.data.attachmentName) {
+        copyPayload.attachmentName = item.data.attachmentName;
+      }
+      if (item.data.isAutoReply) {
+        copyPayload.isAutoReply = true;
+      }
+      if (item.data.createdAt) {
+        copyPayload.originalCreatedAt = item.data.createdAt;
+      }
+      batch.set(doc(db, 'quarantine', quarantineId, 'copies', copyId), copyPayload);
+      batch.delete(doc(db, 'mailboxes', item.ownerUid, 'messages', item.id));
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `quarantine/${quarantineId}/copies`);
+    }
+  }
+
+  if (params.sourceReportId) {
+    try {
+      await updateDoc(doc(db, 'safetyReports', params.sourceReportId), {
+        quarantineId,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      console.warn('Could not link quarantineId to safety report:', error);
+    }
+  }
+
+  return { quarantineId, pulledCount: pulledList.length };
+}
+
+export async function fetchQuarantineCopies(quarantineId: string): Promise<QuarantineCopy[]> {
+  const path = `quarantine/${quarantineId}/copies`;
+  try {
+    const snap = await getDocs(query(collection(db, 'quarantine', quarantineId, 'copies'), limit(250)));
+    return snap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<QuarantineCopy, 'id'>),
+    }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function releaseQuarantinedItem(params: {
+  item: QuarantineItem;
+  copies: QuarantineCopy[];
+  admin: UserProfile;
+}): Promise<number> {
+  const { item, copies, admin } = params;
+  const now = serverTimestamp();
+
+  // Re-deliver every pulled copy back into its mailbox (original folder, or INBOX/SENT)
+  const chunkSize = 350;
+  for (let i = 0; i < copies.length; i += chunkSize) {
+    const chunk = copies.slice(i, i + chunkSize);
+    const batch = writeBatch(db);
+    for (const copy of chunk) {
+      const targetId = copy.originalMessageId || generateMessageId();
+      const restoredPayload: Record<string, unknown> = {
+        threadId: copy.threadId || item.threadId,
+        ownerUid: copy.ownerUid,
+        ownerEmail: copy.ownerEmail,
+        senderUid: copy.senderUid || item.senderUid,
+        senderEmail: copy.senderEmail || item.senderEmail,
+        senderName: copy.senderName || item.senderName,
+        recipientEmails: copy.recipientEmails || item.recipientEmails,
+        ccEmails: copy.ccEmails || item.ccEmails,
+        subject: copy.subject || item.subject,
+        body: copy.body || item.body,
+        snippet: copy.snippet || item.snippet,
+        folder: copy.originalFolder === 'SPAM' ? 'INBOX' : copy.originalFolder || 'INBOX',
+        read: copy.originalFolder === 'SENT' ? true : Boolean(copy.originalRead),
+        starred: Boolean(copy.originalStarred),
+        createdAt: copy.originalCreatedAt || now,
+        updatedAt: now,
+      };
+      if (copy.attachmentName) {
+        restoredPayload.attachmentName = copy.attachmentName;
+      }
+      if (copy.isAutoReply) {
+        restoredPayload.isAutoReply = true;
+      }
+      batch.set(doc(db, 'mailboxes', copy.ownerUid, 'messages', targetId), restoredPayload);
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `quarantine/${item.id}/release`);
+    }
+  }
+
+  try {
+    await updateDoc(doc(db, 'quarantine', item.id), {
+      status: 'RELEASED',
+      releasedByEmail: admin.email,
+      releasedAt: now,
+      updatedAt: now,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `quarantine/${item.id}`);
+  }
+
+  return copies.length;
+}
+
+export async function deleteQuarantinedItem(quarantineId: string): Promise<void> {
+  let safetyCounter = 0;
+  while (safetyCounter < 10) {
+    safetyCounter += 1;
+    const snap = await getDocs(query(collection(db, 'quarantine', quarantineId, 'copies'), limit(400)));
+    if (snap.empty) break;
+    const batch = writeBatch(db);
+    for (const d of snap.docs) {
+      batch.delete(d.ref);
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `quarantine/${quarantineId}/copies`);
+    }
+    if (snap.size < 400) break;
+  }
+
+  try {
+    await deleteDoc(doc(db, 'quarantine', quarantineId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `quarantine/${quarantineId}`);
+  }
 }
 
 export type { EmailTemplate };

@@ -3,30 +3,45 @@ import {
   Archive,
   ArchiveRestore,
   ArrowLeft,
+  Ban,
   ChevronDown,
   ChevronRight,
+  Flag,
   Forward,
   Mail,
   MailOpen,
+  MoreHorizontal,
   Paperclip,
   Reply,
   ReplyAll,
+  ShieldAlert,
+  ShieldCheck,
   Star,
   Trash2,
 } from 'lucide-react';
 import { AvatarCircle } from './AvatarCircle';
-import { formatFullDateTime, formatRelativeTime } from '../lib/alcoveUtils';
+import {
+  detectPhishingSignals,
+  formatFullDateTime,
+  formatRelativeTime,
+} from '../lib/alcoveUtils';
 import type { DirectoryEntry, MailFolder, MailMessage, MessageThread } from '../types/alcove';
 
 interface MessageReaderPaneProps {
   thread: MessageThread | null;
   folderView: MailFolder | 'STARRED';
+  currentUserEmail: string;
   directoryMap: Map<string, DirectoryEntry>;
+  blockedEmails: Set<string>;
   onBack: () => void;
   onToggleStar: (thread: MessageThread) => void;
   onToggleRead: (thread: MessageThread) => void;
   onArchiveOrRestore: (thread: MessageThread) => void;
   onTrashOrDelete: (thread: MessageThread) => void;
+  onMarkSpamOrNotSpam: (thread: MessageThread) => void;
+  onReportPhishing: (message: MailMessage) => void;
+  onBlockSender: (message: MailMessage) => void;
+  onUnblockSender: (email: string) => void;
   onReply: (message: MailMessage) => void;
   onReplyAll: (message: MailMessage) => void;
   onForward: (message: MailMessage) => void;
@@ -35,19 +50,27 @@ interface MessageReaderPaneProps {
 export function MessageReaderPane({
   thread,
   folderView,
+  currentUserEmail,
   directoryMap,
+  blockedEmails,
   onBack,
   onToggleStar,
   onToggleRead,
   onArchiveOrRestore,
   onTrashOrDelete,
+  onMarkSpamOrNotSpam,
+  onReportPhishing,
+  onBlockSender,
+  onUnblockSender,
   onReply,
   onReplyAll,
   onForward,
 }: MessageReaderPaneProps) {
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
+  const [safetyMenuOpen, setSafetyMenuOpen] = useState(false);
 
   useEffect(() => {
+    setSafetyMenuOpen(false);
     if (!thread) {
       setExpandedIds(new Set());
       return;
@@ -83,8 +106,33 @@ export function MessageReaderPane({
   }
 
   const latest = thread.latestMessage;
-  const isTrashOrArchive = folderView === 'TRASH' || folderView === 'ARCHIVE' || latest.folder === 'TRASH' || latest.folder === 'ARCHIVE';
+  const isSpam = folderView === 'SPAM' || latest.folder === 'SPAM';
   const isTrash = folderView === 'TRASH' || latest.folder === 'TRASH';
+  const isTrashOrArchive =
+    folderView === 'TRASH' ||
+    folderView === 'ARCHIVE' ||
+    folderView === 'SPAM' ||
+    latest.folder === 'TRASH' ||
+    latest.folder === 'ARCHIVE' ||
+    latest.folder === 'SPAM';
+
+  // Pick the most recent message from someone else for safety actions (fallback to latest)
+  const safetyTarget =
+    [...thread.messages]
+      .reverse()
+      .find(
+        (m) =>
+          m.senderUid !== 'alcove-system' &&
+          m.senderEmail.toLowerCase() !== currentUserEmail.toLowerCase()
+      ) || null;
+
+  const canActOnSender = Boolean(safetyTarget);
+  const senderBlocked = safetyTarget
+    ? blockedEmails.has(safetyTarget.senderEmail.trim().toLowerCase())
+    : false;
+  const showsPhishingWarning = Boolean(
+    safetyTarget && !isSpam && !senderBlocked && detectPhishingSignals(safetyTarget.subject, safetyTarget.body)
+  );
 
   return (
     <section className="h-full flex flex-col bg-canvas min-w-0 animate-fade-in">
@@ -102,7 +150,7 @@ export function MessageReaderPane({
           </button>
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1 relative">
           <button
             type="button"
             title={isTrashOrArchive ? 'Restore to Inbox' : 'Archive'}
@@ -155,12 +203,180 @@ export function MessageReaderPane({
           >
             <Trash2 className="w-[18px] h-[18px]" />
           </button>
+
+          {canActOnSender && (
+            <>
+              <button
+                type="button"
+                title="Safety & spam actions"
+                aria-label="Safety and spam actions"
+                aria-expanded={safetyMenuOpen}
+                onClick={() => setSafetyMenuOpen((v) => !v)}
+                className={`w-9 h-9 rounded-[12px] flex items-center justify-center transition-colors cursor-pointer ${
+                  safetyMenuOpen
+                    ? 'bg-surface-muted text-ink'
+                    : 'text-ink-secondary hover:text-ink hover:bg-surface-muted'
+                }`}
+              >
+                <MoreHorizontal className="w-[18px] h-[18px]" />
+              </button>
+
+              {safetyMenuOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-40"
+                    onClick={() => setSafetyMenuOpen(false)}
+                  />
+                  <div className="absolute right-0 top-11 w-[220px] z-50 rounded-[16px] bg-surface border border-hairline shadow-[0_12px_32px_rgba(0,0,0,0.12)] dark:shadow-[0_12px_32px_rgba(0,0,0,0.5)] py-1.5 overflow-hidden animate-sheet-in">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSafetyMenuOpen(false);
+                        onMarkSpamOrNotSpam(thread);
+                      }}
+                      className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-[13.5px] font-medium text-ink hover:bg-surface-subtle transition-colors cursor-pointer"
+                    >
+                      {isSpam ? (
+                        <>
+                          <ShieldCheck className="w-4 h-4 text-status-success shrink-0" />
+                          <span>Not spam (move to Inbox)</span>
+                        </>
+                      ) : (
+                        <>
+                          <ShieldAlert className="w-4 h-4 text-status-warning shrink-0" />
+                          <span>Mark as spam</span>
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSafetyMenuOpen(false);
+                        if (safetyTarget) onReportPhishing(safetyTarget);
+                      }}
+                      className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-[13.5px] font-medium text-status-destructive hover:bg-status-destructive/8 transition-colors cursor-pointer"
+                    >
+                      <Flag className="w-4 h-4 shrink-0" />
+                      <span>Report phishing</span>
+                    </button>
+
+                    <div className="my-1 border-t border-hairline" />
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSafetyMenuOpen(false);
+                        if (!safetyTarget) return;
+                        if (senderBlocked) {
+                          onUnblockSender(safetyTarget.senderEmail);
+                        } else {
+                          onBlockSender(safetyTarget);
+                        }
+                      }}
+                      className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-[13.5px] font-medium text-ink hover:bg-surface-subtle transition-colors cursor-pointer"
+                    >
+                      <Ban
+                        className={`w-4 h-4 shrink-0 ${
+                          senderBlocked ? 'text-status-success' : 'text-status-destructive'
+                        }`}
+                      />
+                      <span className="truncate">
+                        {senderBlocked ? 'Unblock sender' : `Block ${safetyTarget?.senderName || 'sender'}`}
+                      </span>
+                    </button>
+                  </div>
+                </>
+              )}
+            </>
+          )}
         </div>
       </header>
 
       {/* Scrollable thread content */}
       <div className="flex-1 overflow-y-auto alcove-scroll px-5 py-6 min-[840px]:px-8 min-[840px]:py-7">
         <div className="max-w-3xl mx-auto">
+          {/* Contextual Safety Banners */}
+          {isSpam && (
+            <div className="mb-5 rounded-[16px] bg-status-warning/10 border border-status-warning/25 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <ShieldAlert className="w-4 h-4 text-status-warning shrink-0 mt-0.5" />
+                <div className="text-[13px] leading-snug text-ink">
+                  <span className="font-semibold">This conversation is in Spam.</span>{' '}
+                  <span className="text-ink-secondary">
+                    Be careful before replying or sharing personal details.
+                  </span>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onMarkSpamOrNotSpam(thread)}
+                  className="h-8 px-3 rounded-[9px] bg-surface border border-hairline text-[12.5px] font-medium text-ink hover:bg-surface-subtle cursor-pointer whitespace-nowrap"
+                >
+                  Not spam
+                </button>
+                {safetyTarget && (
+                  <button
+                    type="button"
+                    onClick={() => onReportPhishing(safetyTarget)}
+                    className="h-8 px-3 rounded-[9px] bg-status-destructive/12 text-status-destructive text-[12.5px] font-medium hover:bg-status-destructive/20 cursor-pointer whitespace-nowrap"
+                  >
+                    Report
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {!isSpam && senderBlocked && safetyTarget && (
+            <div className="mb-5 rounded-[16px] bg-surface border border-hairline px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Ban className="w-4 h-4 text-status-destructive shrink-0" />
+                <span className="text-[13px] text-ink truncate">
+                  <span className="font-medium">{safetyTarget.senderEmail}</span> is blocked. Future mail goes to Spam.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => onUnblockSender(safetyTarget.senderEmail)}
+                className="h-8 px-3 rounded-[9px] bg-surface-muted text-[12.5px] font-medium text-ink hover:opacity-85 cursor-pointer whitespace-nowrap shrink-0 self-end sm:self-center"
+              >
+                Unblock
+              </button>
+            </div>
+          )}
+
+          {showsPhishingWarning && safetyTarget && (
+            <div className="mb-5 rounded-[16px] bg-status-warning/10 border border-status-warning/25 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <ShieldAlert className="w-4 h-4 text-status-warning shrink-0 mt-0.5" />
+                <div className="text-[13px] leading-snug text-ink">
+                  <span className="font-semibold">Be careful with this message.</span>{' '}
+                  <span className="text-ink-secondary">
+                    It mentions passwords, codes, payments, or urgent action.
+                  </span>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onReportPhishing(safetyTarget)}
+                  className="h-8 px-3 rounded-[9px] bg-status-destructive/12 text-status-destructive text-[12.5px] font-medium hover:bg-status-destructive/20 cursor-pointer whitespace-nowrap"
+                >
+                  Report phishing
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onBlockSender(safetyTarget)}
+                  className="h-8 px-3 rounded-[9px] bg-surface border border-hairline text-[12.5px] font-medium text-ink hover:bg-surface-subtle cursor-pointer whitespace-nowrap"
+                >
+                  Block
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Subject headline */}
           <div className="mb-6">
             <h1 className="text-[24px] min-[840px]:text-[28px] font-bold tracking-headline text-ink leading-[1.2] [text-wrap:balance]">
@@ -293,33 +509,47 @@ export function MessageReaderPane({
 
       {/* Sticky bottom action bar */}
       <footer className="shrink-0 px-5 min-[840px]:px-8 py-3 bg-surface border-t border-hairline">
-        <div className="max-w-3xl mx-auto flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => onReply(latest)}
-            className="h-10 px-4 rounded-[12px] bg-accent hover:bg-accent-hover text-white text-[14px] font-medium inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <Reply className="w-4 h-4" />
-            Reply
-          </button>
-          <button
-            type="button"
-            onClick={() => onReplyAll(latest)}
-            className="h-10 px-4 rounded-[12px] bg-surface-muted hover:opacity-85 text-ink text-[14px] font-medium inline-flex items-center gap-2 transition-opacity cursor-pointer whitespace-nowrap"
-          >
-            <ReplyAll className="w-4 h-4" />
-            Reply All
-          </button>
-          <button
-            type="button"
-            onClick={() => onForward(latest)}
-            className="h-10 px-4 rounded-[12px] bg-surface-muted hover:opacity-85 text-ink text-[14px] font-medium inline-flex items-center gap-2 transition-opacity cursor-pointer whitespace-nowrap"
-          >
-            <Forward className="w-4 h-4" />
-            Forward
-          </button>
+        <div className="max-w-3xl mx-auto flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onReply(latest)}
+              className="h-10 px-4 rounded-[12px] bg-accent hover:bg-accent-hover text-white text-[14px] font-medium inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Reply className="w-4 h-4" />
+              Reply
+            </button>
+            <button
+              type="button"
+              onClick={() => onReplyAll(latest)}
+              className="h-10 px-4 rounded-[12px] bg-surface-muted hover:opacity-85 text-ink text-[14px] font-medium inline-flex items-center gap-2 transition-opacity cursor-pointer whitespace-nowrap"
+            >
+              <ReplyAll className="w-4 h-4" />
+              Reply All
+            </button>
+            <button
+              type="button"
+              onClick={() => onForward(latest)}
+              className="h-10 px-4 rounded-[12px] bg-surface-muted hover:opacity-85 text-ink text-[14px] font-medium inline-flex items-center gap-2 transition-opacity cursor-pointer whitespace-nowrap"
+            >
+              <Forward className="w-4 h-4" />
+              Forward
+            </button>
+          </div>
+
+          {canActOnSender && safetyTarget && (
+            <button
+              type="button"
+              onClick={() => onReportPhishing(safetyTarget)}
+              className="hidden sm:inline-flex h-10 px-3 rounded-[12px] text-[13px] font-medium text-ink-secondary hover:text-status-destructive hover:bg-status-destructive/8 items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Flag className="w-3.5 h-3.5" />
+              Report
+            </button>
+          )}
         </div>
       </footer>
     </section>
   );
 }
+

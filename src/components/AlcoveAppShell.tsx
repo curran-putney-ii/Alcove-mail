@@ -19,17 +19,20 @@ import { MessageReaderPane } from './MessageReaderPane';
 import { ComposeModal } from './ComposeModal';
 import { FoldersScreen } from './FoldersScreen';
 import { AdminConsoleScreen } from './AdminConsoleScreen';
+import { ReportPhishingModal } from './ReportPhishingModal';
 import { SettingsScreen } from './SettingsScreen';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Toast, type ToastMessage } from './Toast';
 import {
   batchUpdateMessages,
+  blockSender,
   DEFAULT_MAILBOX_PREFERENCES,
   deleteMessagesForever,
   formatWithSignature,
   recordAutoReplySent,
   sendMailMessage,
   shouldSendAutoReply,
+  unblockSender,
 } from '../lib/alcoveService';
 import {
   db,
@@ -43,6 +46,7 @@ import {
   timestampToMillis,
 } from '../lib/alcoveUtils';
 import type {
+  BlockedSender,
   ComposeInitialState,
   DirectoryEntry,
   EmailTemplate,
@@ -52,6 +56,8 @@ import type {
   MailMessage,
   MessageThread,
   NavSection,
+  QuarantineItem,
+  SafetyReport,
   UserProfile,
 } from '../types/alcove';
 
@@ -69,6 +75,7 @@ const FOLDER_TITLES: Record<MailFolder | 'STARRED', string> = {
   STARRED: 'Starred',
   SENT: 'Sent',
   DRAFTS: 'Drafts',
+  SPAM: 'Spam',
   ARCHIVE: 'Archive',
   TRASH: 'Trash',
 };
@@ -104,11 +111,16 @@ export function AlcoveAppShell({
   const [directory, setDirectory] = useState<DirectoryEntry[]>([]);
   const [members, setMembers] = useState<UserProfile[]>([]);
   const [invites, setInvites] = useState<InviteRecord[]>([]);
+  const [safetyReports, setSafetyReports] = useState<SafetyReport[]>([]);
+  const [quarantineItems, setQuarantineItems] = useState<QuarantineItem[]>([]);
   const [preferences, setPreferences] = useState<MailboxPreferences>(DEFAULT_MAILBOX_PREFERENCES);
   const [templates, setTemplates] = useState<EmailTemplate[]>([]);
+  const [blockedSenders, setBlockedSenders] = useState<BlockedSender[]>([]);
   const autoReplyAttemptedRef = useRef<Set<string>>(new Set());
+  const spamFilteredRef = useRef<Set<string>>(new Set());
 
   const [composeState, setComposeState] = useState<ComposeInitialState | null>(null);
+  const [reportTargetMsg, setReportTargetMsg] = useState<MailMessage | null>(null);
   const [deleteConfirmThread, setDeleteConfirmThread] = useState<MessageThread | null>(null);
   const [deletingThread, setDeletingThread] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -183,11 +195,54 @@ export function AlcoveAppShell({
       }
     );
 
+    const unsubBlocked = onSnapshot(
+      query(collection(db, 'mailboxes', uid, 'blocked'), limit(200)),
+      (snapshot) => {
+        const list = snapshot.docs
+          .map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<BlockedSender, 'id'>),
+          }))
+          .sort((a, b) => a.senderEmail.localeCompare(b.senderEmail));
+        setBlockedSenders(list);
+      },
+      (error) => {
+        console.warn('Blocked senders listener warning:', extractFriendlyFirestoreMessage(error));
+      }
+    );
+
     return () => {
       unsubPrefs();
       unsubTemplates();
+      unsubBlocked();
     };
   }, [uid]);
+
+  const blockedEmails = useMemo(() => {
+    const set = new Set<string>();
+    for (const entry of blockedSenders) {
+      set.add(entry.senderEmail.trim().toLowerCase());
+    }
+    return set;
+  }, [blockedSenders]);
+
+  // Auto-filter incoming INBOX messages from blocked senders straight to SPAM
+  useEffect(() => {
+    if (messagesLoading || blockedEmails.size === 0) return;
+    const toSpamIds = messages
+      .filter((msg) => {
+        if (msg.folder !== 'INBOX') return false;
+        if (spamFilteredRef.current.has(msg.id)) return false;
+        return blockedEmails.has((msg.senderEmail || '').trim().toLowerCase());
+      })
+      .map((m) => m.id);
+
+    if (toSpamIds.length === 0) return;
+    for (const id of toSpamIds) spamFilteredRef.current.add(id);
+    void batchUpdateMessages(uid, toSpamIds, { folder: 'SPAM' }).catch((err) => {
+      console.warn('Blocked sender auto-filter warning:', extractFriendlyFirestoreMessage(err));
+    });
+  }, [messages, messagesLoading, blockedEmails, uid]);
 
   // Automatic reply responder (fires once per sender per 24h while Alcove is open)
   useEffect(() => {
@@ -200,6 +255,7 @@ export function AlcoveAppShell({
       if (msg.folder !== 'INBOX' || msg.read || msg.isAutoReply) return false;
       if (msg.senderUid === 'alcove-system') return false;
       if (msg.senderEmail.toLowerCase() === profile.email.toLowerCase()) return false;
+      if (blockedEmails.has(msg.senderEmail.trim().toLowerCase())) return false;
       const msgMs = timestampToMillis(msg.createdAt);
       if (!msgMs) return false;
       if (enabledAtMs > 0 && msgMs < enabledAtMs) return false;
@@ -242,7 +298,7 @@ export function AlcoveAppShell({
     return () => {
       cancelled = true;
     };
-  }, [messages, messagesLoading, preferences, profile, uid, notify]);
+  }, [messages, messagesLoading, preferences, profile, uid, blockedEmails, notify]);
 
   // Real-time directory listener for autocomplete and avatar colors
   useEffect(() => {
@@ -262,11 +318,13 @@ export function AlcoveAppShell({
     return unsubscribe;
   }, [uid]);
 
-  // Admin-only listeners for /users and /invites
+  // Admin-only listeners for /users, /invites, /safetyReports, and /quarantine
   useEffect(() => {
     if (!isAdmin) {
       setMembers([]);
       setInvites([]);
+      setSafetyReports([]);
+      setQuarantineItems([]);
       return;
     }
 
@@ -299,9 +357,43 @@ export function AlcoveAppShell({
       }
     );
 
+    const unsubReports = onSnapshot(
+      query(collection(db, 'safetyReports'), limit(200)),
+      (snapshot) => {
+        const list = snapshot.docs
+          .map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<SafetyReport, 'id'>),
+          }))
+          .sort((a, b) => timestampToMillis(b.createdAt) - timestampToMillis(a.createdAt));
+        setSafetyReports(list);
+      },
+      (error) => {
+        console.warn('Admin safety reports listener warning:', extractFriendlyFirestoreMessage(error));
+      }
+    );
+
+    const unsubQuarantine = onSnapshot(
+      query(collection(db, 'quarantine'), limit(200)),
+      (snapshot) => {
+        const list = snapshot.docs
+          .map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<QuarantineItem, 'id'>),
+          }))
+          .sort((a, b) => timestampToMillis(b.quarantinedAt) - timestampToMillis(a.quarantinedAt));
+        setQuarantineItems(list);
+      },
+      (error) => {
+        console.warn('Admin quarantine listener warning:', extractFriendlyFirestoreMessage(error));
+      }
+    );
+
     return () => {
       unsubUsers();
       unsubInvites();
+      unsubReports();
+      unsubQuarantine();
     };
   }, [isAdmin, uid]);
 
@@ -324,6 +416,7 @@ export function AlcoveAppShell({
     ).length;
     const sent = groupMessagesIntoThreads(messages.filter((m) => m.folder === 'SENT')).length;
     const drafts = messages.filter((m) => m.folder === 'DRAFTS').length;
+    const spam = groupMessagesIntoThreads(messages.filter((m) => m.folder === 'SPAM')).length;
     const archive = groupMessagesIntoThreads(messages.filter((m) => m.folder === 'ARCHIVE')).length;
     const trash = groupMessagesIntoThreads(messages.filter((m) => m.folder === 'TRASH')).length;
     return {
@@ -332,6 +425,7 @@ export function AlcoveAppShell({
       starred,
       sent,
       drafts,
+      spam,
       archive,
       trash,
     };
@@ -339,7 +433,9 @@ export function AlcoveAppShell({
 
   const visibleThreads = useMemo(() => {
     if (folderView === 'STARRED') {
-      return groupMessagesIntoThreads(messages.filter((m) => m.starred && m.folder !== 'TRASH'));
+      return groupMessagesIntoThreads(
+        messages.filter((m) => m.starred && m.folder !== 'TRASH' && m.folder !== 'SPAM')
+      );
     }
     return groupMessagesIntoThreads(messages.filter((m) => m.folder === folderView));
   }, [messages, folderView]);
@@ -421,8 +517,10 @@ export function AlcoveAppShell({
     const isRestore =
       folderView === 'ARCHIVE' ||
       folderView === 'TRASH' ||
+      folderView === 'SPAM' ||
       thread.latestMessage.folder === 'ARCHIVE' ||
-      thread.latestMessage.folder === 'TRASH';
+      thread.latestMessage.folder === 'TRASH' ||
+      thread.latestMessage.folder === 'SPAM';
     const nextFolder: MailFolder = isRestore ? 'INBOX' : 'ARCHIVE';
     try {
       await batchUpdateMessages(
@@ -432,6 +530,49 @@ export function AlcoveAppShell({
       );
       if (selectedThreadId === thread.threadId) setSelectedThreadId(null);
       notify(isRestore ? 'Moved to Inbox' : 'Archived');
+    } catch (err) {
+      notify(extractFriendlyFirestoreMessage(err), 'error');
+    }
+  };
+
+  const handleMarkSpamOrNotSpam = async (thread: MessageThread) => {
+    const isSpam = folderView === 'SPAM' || thread.latestMessage.folder === 'SPAM';
+    const nextFolder: MailFolder = isSpam ? 'INBOX' : 'SPAM';
+    try {
+      await batchUpdateMessages(
+        uid,
+        thread.messages.map((m) => m.id),
+        { folder: nextFolder, read: isSpam ? false : true }
+      );
+      if (selectedThreadId === thread.threadId) setSelectedThreadId(null);
+      notify(isSpam ? 'Moved back to Inbox' : 'Moved to Spam');
+    } catch (err) {
+      notify(extractFriendlyFirestoreMessage(err), 'error');
+    }
+  };
+
+  const handleBlockSender = async (msg: MailMessage) => {
+    try {
+      await blockSender({
+        mailboxId: uid,
+        senderEmail: msg.senderEmail,
+        senderName: msg.senderName,
+        reason: 'Blocked from message',
+      });
+      if (msg.folder === 'INBOX') {
+        await batchUpdateMessages(uid, [msg.id], { folder: 'SPAM', read: true });
+        setSelectedThreadId(null);
+      }
+      notify(`Blocked ${msg.senderEmail}`, 'success');
+    } catch (err) {
+      notify(extractFriendlyFirestoreMessage(err), 'error');
+    }
+  };
+
+  const handleUnblockSender = async (email: string) => {
+    try {
+      await unblockSender(uid, email);
+      notify(`Unblocked ${email}`, 'success');
     } catch (err) {
       notify(extractFriendlyFirestoreMessage(err), 'error');
     }
@@ -545,6 +686,11 @@ export function AlcoveAppShell({
     });
   };
 
+  const openSafetyReportsCount = useMemo(
+    () => safetyReports.filter((r) => r.status === 'OPEN').length,
+    [safetyReports]
+  );
+
   const navItems: {
     id: NavSection;
     label: string;
@@ -559,7 +705,16 @@ export function AlcoveAppShell({
     },
     { id: 'STARRED', label: 'Starred', icon: Star },
     { id: 'FOLDERS', label: 'Folders', icon: Folder },
-    ...(isAdmin ? [{ id: 'ADMIN' as const, label: 'Admin', icon: Shield }] : []),
+    ...(isAdmin
+      ? [
+          {
+            id: 'ADMIN' as const,
+            label: 'Admin',
+            icon: Shield,
+            badge: openSafetyReportsCount > 0 ? openSafetyReportsCount : undefined,
+          },
+        ]
+      : []),
     { id: 'SETTINGS', label: 'Settings', icon: Settings },
   ];
 
@@ -754,12 +909,18 @@ export function AlcoveAppShell({
               <MessageReaderPane
                 thread={selectedThread}
                 folderView={folderView}
+                currentUserEmail={profile.email}
                 directoryMap={directoryMap}
+                blockedEmails={blockedEmails}
                 onBack={() => setSelectedThreadId(null)}
                 onToggleStar={handleToggleStar}
                 onToggleRead={handleToggleRead}
                 onArchiveOrRestore={handleArchiveOrRestore}
                 onTrashOrDelete={handleTrashOrDelete}
+                onMarkSpamOrNotSpam={handleMarkSpamOrNotSpam}
+                onReportPhishing={(msg) => setReportTargetMsg(msg)}
+                onBlockSender={(msg) => void handleBlockSender(msg)}
+                onUnblockSender={(email) => void handleUnblockSender(email)}
                 onReply={handleReply}
                 onReplyAll={handleReplyAll}
                 onForward={handleForward}
@@ -779,8 +940,12 @@ export function AlcoveAppShell({
         {navSection === 'ADMIN' && isAdmin && (
           <AdminConsoleScreen
             currentAdmin={profile}
+            authUid={authUid}
+            authEmail={authEmail}
             members={members}
             invites={invites}
+            safetyReports={safetyReports}
+            quarantineItems={quarantineItems}
             onMessageMember={(email) => openNewCompose(email)}
             onNotify={notify}
           />
@@ -792,6 +957,7 @@ export function AlcoveAppShell({
             accounts={accounts}
             preferences={preferences}
             templates={templates}
+            blockedSenders={blockedSenders}
             onSwitchAccount={onSwitchAccount}
             onOpenAddAccount={() => setAddAccountOpen(true)}
             onNotify={notify}
@@ -897,6 +1063,29 @@ export function AlcoveAppShell({
             setAddAccountOpen(false);
             onAccountCreated(created);
             notify(`Added ${created.email}`, 'success');
+          }}
+        />
+      )}
+
+      {reportTargetMsg && (
+        <ReportPhishingModal
+          reporter={profile}
+          message={reportTargetMsg}
+          alreadyBlocked={blockedEmails.has(reportTargetMsg.senderEmail.trim().toLowerCase())}
+          onClose={() => setReportTargetMsg(null)}
+          onSubmitted={({ movedToSpam, blocked }) => {
+            setReportTargetMsg(null);
+            if (movedToSpam) setSelectedThreadId(null);
+            const extras = [
+              movedToSpam ? 'moved to Spam' : '',
+              blocked ? 'sender blocked' : '',
+            ].filter(Boolean);
+            notify(
+              extras.length > 0
+                ? `Report sent (${extras.join(', ')})`
+                : 'Report sent to admins',
+              'success'
+            );
           }}
         />
       )}
