@@ -1,12 +1,13 @@
 rules_version = '2';
 
-// Paste these rules into Firebase Console -> Firestore Database -> Rules
-// for database: ai-studio-android-alcove-d9e0069e-b173-4700-8773-971daf0b5cb7
+// Alcove Firestore Security Rules (Web + Android compatible)
+// Database: ai-studio-android-alcove-d9e0069e-b173-4700-8773-971daf0b5cb7
 //
 // Supports:
 // - Existing 1-to-1 primary mailboxes at /users/{uid} and /mailboxes/{uid}/messages
 // - Multiple linked @alcovemail.com accounts per Google login (/users/{accountId} with authUid == request.auth.uid)
-// - Every new linked account strictly requires a fresh valid invite code redeemed in the same writeBatch
+// - Every new linked account strictly requires a fresh valid invite code redeemed atomically in the same writeBatch
+// - Bootstrap owner (curranputney223@gmail.com) AND any promoted active ADMIN can manage invite codes and members
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -81,7 +82,10 @@ service cloud.firestore {
 
       allow create: if isSignedIn() && isValidId(accountId)
         && request.resource.data.userId == accountId
-        && request.resource.data.authUid == request.auth.uid
+        && (
+          (accountId == request.auth.uid && (!('authUid' in request.resource.data) || request.resource.data.authUid == request.auth.uid))
+          || request.resource.data.authUid == request.auth.uid
+        )
         && request.resource.data.active == true
         && request.resource.data.handle is string
         && request.resource.data.handle.matches('^[a-z0-9._-]{2,32}$')
@@ -124,10 +128,14 @@ service cloud.firestore {
       allow create: if isSignedIn()
         && handle.matches('^[a-z0-9._-]{2,32}$')
         && request.resource.data.handle == handle
-        && request.resource.data.authUid == request.auth.uid
         && request.resource.data.active == true
-        && existsAfter(/databases/$(database)/documents/users/$(request.resource.data.ownerUid))
-        && getAfter(/databases/$(database)/documents/users/$(request.resource.data.ownerUid)).data.authUid == request.auth.uid;
+        && (
+          (request.resource.data.ownerUid == request.auth.uid
+            && (!('authUid' in request.resource.data) || request.resource.data.authUid == request.auth.uid))
+          || (request.resource.data.authUid == request.auth.uid
+            && existsAfter(/databases/$(database)/documents/users/$(request.resource.data.ownerUid))
+            && getAfter(/databases/$(database)/documents/users/$(request.resource.data.ownerUid)).data.authUid == request.auth.uid)
+        );
 
       allow update: if isSignedIn() && (
         (

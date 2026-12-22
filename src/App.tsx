@@ -194,7 +194,13 @@ function AlcoveRoot() {
   }
 
   if (!activeProfile.active) {
-    return <SuspendedScreen profile={activeProfile} />;
+    return (
+      <SuspendedScreen
+        profile={activeProfile}
+        accounts={accounts}
+        onSwitchAccount={handleSwitchAccount}
+      />
+    );
   }
 
   return (
