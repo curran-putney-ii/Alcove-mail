@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { collection, limit, onSnapshot, query } from 'firebase/firestore';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { collection, doc, limit, onSnapshot, query } from 'firebase/firestore';
 import {
   Check,
   ChevronsUpDown,
@@ -24,7 +24,12 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { Toast, type ToastMessage } from './Toast';
 import {
   batchUpdateMessages,
+  DEFAULT_MAILBOX_PREFERENCES,
   deleteMessagesForever,
+  formatWithSignature,
+  recordAutoReplySent,
+  sendMailMessage,
+  shouldSendAutoReply,
 } from '../lib/alcoveService';
 import {
   db,
@@ -40,7 +45,9 @@ import {
 import type {
   ComposeInitialState,
   DirectoryEntry,
+  EmailTemplate,
   InviteRecord,
+  MailboxPreferences,
   MailFolder,
   MailMessage,
   MessageThread,
@@ -97,6 +104,9 @@ export function AlcoveAppShell({
   const [directory, setDirectory] = useState<DirectoryEntry[]>([]);
   const [members, setMembers] = useState<UserProfile[]>([]);
   const [invites, setInvites] = useState<InviteRecord[]>([]);
+  const [preferences, setPreferences] = useState<MailboxPreferences>(DEFAULT_MAILBOX_PREFERENCES);
+  const [templates, setTemplates] = useState<EmailTemplate[]>([]);
+  const autoReplyAttemptedRef = useRef<Set<string>>(new Set());
 
   const [composeState, setComposeState] = useState<ComposeInitialState | null>(null);
   const [deleteConfirmThread, setDeleteConfirmThread] = useState<MessageThread | null>(null);
@@ -129,6 +139,110 @@ export function AlcoveAppShell({
     );
     return unsubscribe;
   }, [uid]);
+
+  // Real-time mailbox preferences (signature & auto-reply) and templates
+  useEffect(() => {
+    autoReplyAttemptedRef.current = new Set();
+
+    const unsubPrefs = onSnapshot(
+      doc(db, 'mailboxes', uid, 'settings', 'preferences'),
+      (snapshot) => {
+        if (snapshot.exists()) {
+          const data = snapshot.data() as Partial<MailboxPreferences>;
+          setPreferences({
+            signatureEnabled: Boolean(data.signatureEnabled),
+            signatureText: data.signatureText || '',
+            autoReplyEnabled: Boolean(data.autoReplyEnabled),
+            autoReplySubject: data.autoReplySubject || '',
+            autoReplyBody: data.autoReplyBody || '',
+            autoReplyEnabledAt: data.autoReplyEnabledAt || null,
+            updatedAt: data.updatedAt || null,
+          });
+        } else {
+          setPreferences(DEFAULT_MAILBOX_PREFERENCES);
+        }
+      },
+      (error) => {
+        console.warn('Preferences listener warning:', extractFriendlyFirestoreMessage(error));
+      }
+    );
+
+    const unsubTemplates = onSnapshot(
+      query(collection(db, 'mailboxes', uid, 'templates'), limit(100)),
+      (snapshot) => {
+        const list = snapshot.docs
+          .map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<EmailTemplate, 'id'>),
+          }))
+          .sort((a, b) => a.name.localeCompare(b.name));
+        setTemplates(list);
+      },
+      (error) => {
+        console.warn('Templates listener warning:', extractFriendlyFirestoreMessage(error));
+      }
+    );
+
+    return () => {
+      unsubPrefs();
+      unsubTemplates();
+    };
+  }, [uid]);
+
+  // Automatic reply responder (fires once per sender per 24h while Alcove is open)
+  useEffect(() => {
+    if (!preferences.autoReplyEnabled || !preferences.autoReplyBody.trim()) return;
+    if (messagesLoading) return;
+
+    const enabledAtMs = timestampToMillis(preferences.autoReplyEnabledAt);
+    const eligible = messages.filter((msg) => {
+      if (autoReplyAttemptedRef.current.has(msg.id)) return false;
+      if (msg.folder !== 'INBOX' || msg.read || msg.isAutoReply) return false;
+      if (msg.senderUid === 'alcove-system') return false;
+      if (msg.senderEmail.toLowerCase() === profile.email.toLowerCase()) return false;
+      const msgMs = timestampToMillis(msg.createdAt);
+      if (!msgMs) return false;
+      if (enabledAtMs > 0 && msgMs < enabledAtMs) return false;
+      return true;
+    });
+
+    if (eligible.length === 0) return;
+
+    let cancelled = false;
+    void (async () => {
+      for (const msg of eligible) {
+        if (cancelled) return;
+        autoReplyAttemptedRef.current.add(msg.id);
+        const allowed = await shouldSendAutoReply(uid, msg.senderEmail);
+        if (!allowed || cancelled) continue;
+
+        await recordAutoReplySent(uid, msg.senderEmail);
+        const replySubject =
+          preferences.autoReplySubject.trim() ||
+          (msg.subject.toLowerCase().startsWith('re:') ? msg.subject : `Re: ${msg.subject}`);
+        const replyBody = formatWithSignature(preferences.autoReplyBody, preferences);
+
+        try {
+          await sendMailMessage({
+            sender: profile,
+            toInput: msg.senderEmail,
+            ccInput: '',
+            subject: replySubject,
+            body: replyBody,
+            threadId: msg.threadId,
+            isAutoReply: true,
+          });
+          notify(`Auto-replied to ${msg.senderName || msg.senderEmail}`);
+        } catch (err) {
+          console.warn('Auto-reply failed:', extractFriendlyFirestoreMessage(err));
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [messages, messagesLoading, preferences, profile, uid, notify]);
 
   // Real-time directory listener for autocomplete and avatar colors
   useEffect(() => {
@@ -360,8 +474,16 @@ export function AlcoveAppShell({
     }
   };
 
+  const openNewCompose = (to?: string) => {
+    setComposeState({
+      mode: 'new',
+      to,
+      body: formatWithSignature('', preferences),
+    });
+  };
+
   const buildQuotedBody = (msg: MailMessage) =>
-    `\n\n—\nOn ${formatFullDateTime(msg.createdAt)}, ${msg.senderName} <${msg.senderEmail}> wrote:\n${msg.body}`;
+    `${formatWithSignature('', preferences)}\n\n—\nOn ${formatFullDateTime(msg.createdAt)}, ${msg.senderName} <${msg.senderEmail}> wrote:\n${msg.body}`;
 
   const handleReply = (msg: MailMessage) => {
     const subject = msg.subject.toLowerCase().startsWith('re:')
@@ -419,7 +541,7 @@ export function AlcoveAppShell({
       mode: 'forward',
       subject,
       attachmentName: msg.attachmentName,
-      body: `\n\n— Forwarded message —\nFrom: ${msg.senderName} <${msg.senderEmail}>\nDate: ${formatFullDateTime(msg.createdAt)}\nTo: ${msg.recipientEmails}\nSubject: ${msg.subject}\n\n${msg.body}`,
+      body: `${formatWithSignature('', preferences)}\n\n— Forwarded message —\nFrom: ${msg.senderName} <${msg.senderEmail}>\nDate: ${formatFullDateTime(msg.createdAt)}\nTo: ${msg.recipientEmails}\nSubject: ${msg.subject}\n\n${msg.body}`,
     });
   };
 
@@ -454,7 +576,7 @@ export function AlcoveAppShell({
 
         <button
           type="button"
-          onClick={() => setComposeState({ mode: 'new' })}
+          onClick={() => openNewCompose()}
           className="mb-5 h-11 px-4 rounded-[18px] bg-accent hover:bg-accent-hover text-white text-[14.5px] font-medium inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
         >
           <Pencil className="w-4 h-4" />
@@ -659,9 +781,7 @@ export function AlcoveAppShell({
             currentAdmin={profile}
             members={members}
             invites={invites}
-            onMessageMember={(email) =>
-              setComposeState({ mode: 'new', to: email })
-            }
+            onMessageMember={(email) => openNewCompose(email)}
             onNotify={notify}
           />
         )}
@@ -670,6 +790,8 @@ export function AlcoveAppShell({
           <SettingsScreen
             profile={profile}
             accounts={accounts}
+            preferences={preferences}
+            templates={templates}
             onSwitchAccount={onSwitchAccount}
             onOpenAddAccount={() => setAddAccountOpen(true)}
             onNotify={notify}
@@ -680,7 +802,7 @@ export function AlcoveAppShell({
         {isMailView && !showMobileReader && (
           <button
             type="button"
-            onClick={() => setComposeState({ mode: 'new' })}
+            onClick={() => openNewCompose()}
             className="min-[840px]:hidden fixed right-5 bottom-[76px] z-30 h-12 px-5 rounded-[18px] bg-accent hover:bg-accent-hover text-white text-[14.5px] font-medium inline-flex items-center gap-2 shadow-[0_8px_24px_rgba(0,113,227,0.3)] transition-transform active:scale-95 cursor-pointer"
           >
             <Pencil className="w-4 h-4" />
@@ -730,6 +852,8 @@ export function AlcoveAppShell({
         <ComposeModal
           sender={profile}
           directory={directory}
+          preferences={preferences}
+          templates={templates}
           initial={composeState}
           onClose={() => setComposeState(null)}
           onSent={(count) => {
@@ -744,6 +868,7 @@ export function AlcoveAppShell({
             setComposeState(null);
             notify('Draft discarded');
           }}
+          onNotify={notify}
         />
       )}
 

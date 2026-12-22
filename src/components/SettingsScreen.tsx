@@ -2,14 +2,22 @@ import React, { useEffect, useState } from 'react';
 import { signOut } from 'firebase/auth';
 import { Check, Cloud, Loader2, LogOut, Monitor, Moon, Plus, Sun } from 'lucide-react';
 import { AvatarCircle } from './AvatarCircle';
+import { MailPreferencesSections } from './MailPreferencesSections';
 import { useTheme } from '../context/ThemeContext';
 import { updateMemberDisplayName } from '../lib/alcoveService';
 import { auth, extractFriendlyFirestoreMessage } from '../lib/firebase';
-import type { ThemePreference, UserProfile } from '../types/alcove';
+import type {
+  EmailTemplate,
+  MailboxPreferences,
+  ThemePreference,
+  UserProfile,
+} from '../types/alcove';
 
 interface SettingsScreenProps {
   profile: UserProfile;
   accounts: UserProfile[];
+  preferences: MailboxPreferences;
+  templates: EmailTemplate[];
   onSwitchAccount: (accountId: string) => void;
   onOpenAddAccount: () => void;
   onNotify: (text: string, tone?: 'default' | 'success' | 'error') => void;
@@ -18,6 +26,8 @@ interface SettingsScreenProps {
 export function SettingsScreen({
   profile,
   accounts,
+  preferences,
+  templates,
   onSwitchAccount,
   onOpenAddAccount,
   onNotify,
@@ -168,6 +178,13 @@ export function SettingsScreen({
             </button>
           </div>
         </div>
+
+        <MailPreferencesSections
+          mailboxId={profile.userId}
+          preferences={preferences}
+          templates={templates}
+          onNotify={onNotify}
+        />
 
         {/* Appearance Card */}
         <div>

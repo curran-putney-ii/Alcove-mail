@@ -185,5 +185,20 @@ service cloud.firestore {
           )
         );
     }
+
+    match /mailboxes/{mailboxId}/settings/{docId} {
+      allow get, create, update: if ownsAccount(mailboxId) && isValidId(docId);
+      allow delete: if false;
+    }
+
+    match /mailboxes/{mailboxId}/templates/{templateId} {
+      allow list: if ownsAccount(mailboxId);
+      allow get, create, update, delete: if ownsAccount(mailboxId) && isValidId(templateId);
+    }
+
+    match /mailboxes/{mailboxId}/autoReplies/{replyKey} {
+      allow list: if ownsAccount(mailboxId);
+      allow get, create, update, delete: if ownsAccount(mailboxId) && isValidId(replyKey);
+    }
   }
 }

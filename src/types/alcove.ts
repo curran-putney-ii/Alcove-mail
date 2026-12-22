@@ -65,7 +65,27 @@ export interface MailMessage {
   folder: MailFolder;
   read: boolean;
   starred: boolean;
+  isAutoReply?: boolean;
   attachmentName?: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface MailboxPreferences {
+  signatureEnabled: boolean;
+  signatureText: string;
+  autoReplyEnabled: boolean;
+  autoReplySubject: string;
+  autoReplyBody: string;
+  autoReplyEnabledAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface EmailTemplate {
+  id: string;
+  name: string;
+  subject: string;
+  body: string;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }

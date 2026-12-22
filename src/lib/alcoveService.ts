@@ -34,7 +34,9 @@ import {
 } from './alcoveUtils';
 import type {
   DirectoryEntry,
+  EmailTemplate,
   InviteRecord,
+  MailboxPreferences,
   MailFolder,
   MailMessage,
   UserProfile,
@@ -400,6 +402,7 @@ export async function sendMailMessage(params: {
   attachmentName?: string;
   threadId?: string;
   draftId?: string;
+  isAutoReply?: boolean;
 }): Promise<{ threadId: string; recipientCount: number }> {
   const toEmails = parseRecipientList(params.toInput);
   const ccEmails = parseRecipientList(params.ccInput).filter((e) => !toEmails.includes(e));
@@ -478,6 +481,9 @@ export async function sendMailMessage(params: {
   if (cleanAttachment) {
     sentPayload.attachmentName = cleanAttachment;
   }
+  if (params.isAutoReply) {
+    sentPayload.isAutoReply = true;
+  }
   batch.set(doc(db, 'mailboxes', params.sender.userId, 'messages', sentId), sentPayload);
 
   // Remove draft if sending from an existing draft
@@ -512,6 +518,9 @@ export async function sendMailMessage(params: {
     };
     if (cleanAttachment) {
       inboxPayload.attachmentName = cleanAttachment;
+    }
+    if (params.isAutoReply) {
+      inboxPayload.isAutoReply = true;
     }
     batch.set(doc(db, 'mailboxes', target.ownerUid, 'messages', inboxId), inboxPayload);
   }
@@ -744,3 +753,146 @@ export async function deleteInviteCode(code: string): Promise<void> {
     handleFirestoreError(error, OperationType.DELETE, `invites/${code}`);
   }
 }
+
+// --- Mailbox Preferences (Signature & Auto-Reply) ---
+
+export const DEFAULT_MAILBOX_PREFERENCES: MailboxPreferences = {
+  signatureEnabled: false,
+  signatureText: '',
+  autoReplyEnabled: false,
+  autoReplySubject: '',
+  autoReplyBody: '',
+};
+
+export async function saveMailboxPreferences(
+  mailboxId: string,
+  prefs: {
+    signatureEnabled: boolean;
+    signatureText: string;
+    autoReplyEnabled: boolean;
+    autoReplySubject: string;
+    autoReplyBody: string;
+  },
+  wasAutoReplyEnabled: boolean
+): Promise<void> {
+  const path = `mailboxes/${mailboxId}/settings/preferences`;
+  const payload: Record<string, unknown> = {
+    signatureEnabled: Boolean(prefs.signatureEnabled),
+    signatureText: prefs.signatureText.slice(0, 1000),
+    autoReplyEnabled: Boolean(prefs.autoReplyEnabled),
+    autoReplySubject: prefs.autoReplySubject.trim().slice(0, 120),
+    autoReplyBody: prefs.autoReplyBody.slice(0, 2000),
+    updatedAt: serverTimestamp(),
+  };
+  if (prefs.autoReplyEnabled && !wasAutoReplyEnabled) {
+    payload.autoReplyEnabledAt = serverTimestamp();
+  }
+  try {
+    await setDoc(doc(db, 'mailboxes', mailboxId, 'settings', 'preferences'), payload, {
+      merge: true,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+// --- Email Templates ---
+
+export async function saveEmailTemplate(
+  mailboxId: string,
+  template: {
+    id?: string;
+    name: string;
+    subject: string;
+    body: string;
+  }
+): Promise<string> {
+  const cleanName = template.name.trim().slice(0, 60);
+  if (!cleanName) {
+    throw new Error('Give your template a short name.');
+  }
+  const templateId = template.id || generateMessageId();
+  const path = `mailboxes/${mailboxId}/templates/${templateId}`;
+  const payload: Record<string, unknown> = {
+    name: cleanName,
+    subject: template.subject.trim().slice(0, 160),
+    body: template.body.slice(0, 10000),
+    updatedAt: serverTimestamp(),
+  };
+  if (!template.id) {
+    payload.createdAt = serverTimestamp();
+  }
+  try {
+    await setDoc(doc(db, 'mailboxes', mailboxId, 'templates', templateId), payload, {
+      merge: true,
+    });
+    return templateId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteEmailTemplate(mailboxId: string, templateId: string): Promise<void> {
+  const path = `mailboxes/${mailboxId}/templates/${templateId}`;
+  try {
+    await deleteDoc(doc(db, 'mailboxes', mailboxId, 'templates', templateId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// --- Auto-Reply 24h Cooldown Tracking ---
+
+function senderEmailToKey(email: string): string {
+  return email
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, '_')
+    .slice(0, 100);
+}
+
+export async function shouldSendAutoReply(
+  mailboxId: string,
+  senderEmail: string
+): Promise<boolean> {
+  const key = senderEmailToKey(senderEmail);
+  if (!key) return false;
+  try {
+    const snap = await getDoc(doc(db, 'mailboxes', mailboxId, 'autoReplies', key));
+    if (!snap.exists()) return true;
+    const sentAt = snap.data()?.sentAt?.toMillis?.() ?? 0;
+    const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+    return Date.now() - sentAt >= ONE_DAY_MS;
+  } catch {
+    return false;
+  }
+}
+
+export async function recordAutoReplySent(
+  mailboxId: string,
+  senderEmail: string
+): Promise<void> {
+  const key = senderEmailToKey(senderEmail);
+  if (!key) return;
+  try {
+    await setDoc(doc(db, 'mailboxes', mailboxId, 'autoReplies', key), {
+      senderEmail: senderEmail.trim().toLowerCase(),
+      sentAt: serverTimestamp(),
+    });
+  } catch {
+    // non-fatal cooldown marker
+  }
+}
+
+export function formatWithSignature(
+  body: string,
+  prefs: MailboxPreferences
+): string {
+  const sig = prefs.signatureText.trim();
+  if (!prefs.signatureEnabled || !sig) return body;
+  const sigBlock = `-- \n${sig}`;
+  if (!body.trim()) return `\n\n${sigBlock}`;
+  return `${body}\n\n${sigBlock}`;
+}
+
+export type { EmailTemplate };
