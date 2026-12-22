@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { doc, onSnapshot } from 'firebase/firestore';
+import { collection, doc, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { AlcoveLogo } from './components/AlcoveLogo';
 import { AlcoveAppShell } from './components/AlcoveAppShell';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -16,12 +16,19 @@ import {
 } from './lib/firebase';
 import type { UserProfile } from './types/alcove';
 
+function activeAccountStorageKey(uid: string): string {
+  return `alcove-active-account-${uid}`;
+}
+
 function AlcoveRoot() {
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
-  const [profileReady, setProfileReady] = useState(false);
-  const [profile, setProfile] = useState<UserProfile | null>(null);
+
+  const [primaryLoaded, setPrimaryLoaded] = useState(false);
+  const [primaryProfile, setPrimaryProfile] = useState<UserProfile | null>(null);
+  const [linkedProfiles, setLinkedProfiles] = useState<UserProfile[]>([]);
   const [profileError, setProfileError] = useState<string | null>(null);
+  const [activeAccountId, setActiveAccountId] = useState<string | null>(null);
 
   useEffect(() => {
     void testConnection();
@@ -29,17 +36,25 @@ function AlcoveRoot() {
       setFirebaseUser(user);
       setAuthReady(true);
       if (!user) {
-        setProfile(null);
-        setProfileReady(true);
+        setPrimaryProfile(null);
+        setLinkedProfiles([]);
+        setPrimaryLoaded(true);
         setProfileError(null);
+        setActiveAccountId(null);
       } else {
-        setProfileReady(false);
+        setPrimaryLoaded(false);
         setProfileError(null);
+        try {
+          setActiveAccountId(localStorage.getItem(activeAccountStorageKey(user.uid)));
+        } catch {
+          setActiveAccountId(null);
+        }
       }
     });
     return unsub;
   }, []);
 
+  // Primary account listener (/users/{uid})
   useEffect(() => {
     if (!authReady || !firebaseUser) return;
     const uid = firebaseUser.uid;
@@ -47,22 +62,90 @@ function AlcoveRoot() {
       doc(db, 'users', uid),
       (snapshot) => {
         if (snapshot.exists()) {
-          setProfile(snapshot.data() as UserProfile);
+          setPrimaryProfile(snapshot.data() as UserProfile);
         } else {
-          setProfile(null);
+          setPrimaryProfile(null);
         }
         setProfileError(null);
-        setProfileReady(true);
+        setPrimaryLoaded(true);
       },
       (error) => {
         setProfileError(extractFriendlyFirestoreMessage(error));
-        setProfileReady(true);
+        setPrimaryLoaded(true);
       }
     );
     return unsub;
   }, [authReady, firebaseUser]);
 
-  if (!authReady || (firebaseUser && !profileReady)) {
+  // Linked additional accounts listener (/users where authUid == uid)
+  useEffect(() => {
+    if (!authReady || !firebaseUser) return;
+    const uid = firebaseUser.uid;
+    const q = query(collection(db, 'users'), where('authUid', '==', uid), limit(25));
+    const unsub = onSnapshot(
+      q,
+      (snapshot) => {
+        const list = snapshot.docs.map((d) => d.data() as UserProfile);
+        setLinkedProfiles(list);
+      },
+      () => {
+        // Silently ignore if live rules don't allow multi-account list query yet
+        setLinkedProfiles([]);
+      }
+    );
+    return unsub;
+  }, [authReady, firebaseUser]);
+
+  const accounts = useMemo(() => {
+    const map = new Map<string, UserProfile>();
+    if (primaryProfile) {
+      map.set(primaryProfile.userId, primaryProfile);
+    }
+    for (const acct of linkedProfiles) {
+      map.set(acct.userId, acct);
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (firebaseUser && a.userId === firebaseUser.uid) return -1;
+      if (firebaseUser && b.userId === firebaseUser.uid) return 1;
+      return a.displayName.localeCompare(b.displayName);
+    });
+  }, [primaryProfile, linkedProfiles, firebaseUser]);
+
+  const activeProfile = useMemo(() => {
+    if (accounts.length === 0) return null;
+    if (activeAccountId) {
+      const matched = accounts.find((a) => a.userId === activeAccountId);
+      if (matched) return matched;
+    }
+    return accounts[0];
+  }, [accounts, activeAccountId]);
+
+  const handleSwitchAccount = useCallback(
+    (accountId: string) => {
+      setActiveAccountId(accountId);
+      if (firebaseUser) {
+        try {
+          localStorage.setItem(activeAccountStorageKey(firebaseUser.uid), accountId);
+        } catch {
+          // ignore storage errors
+        }
+      }
+    },
+    [firebaseUser]
+  );
+
+  const handleAccountCreated = useCallback(
+    (created: UserProfile) => {
+      setLinkedProfiles((prev) => {
+        const next = prev.filter((a) => a.userId !== created.userId);
+        return [...next, created];
+      });
+      handleSwitchAccount(created.userId);
+    },
+    [handleSwitchAccount]
+  );
+
+  if (!authReady || (firebaseUser && !primaryLoaded)) {
     return (
       <div className="min-h-screen bg-canvas flex flex-col items-center justify-center gap-4">
         <AlcoveLogo size="lg" />
@@ -98,20 +181,32 @@ function AlcoveRoot() {
     );
   }
 
-  if (!profile) {
+  if (!activeProfile) {
     return (
       <OnboardingScreen
         firebaseUser={firebaseUser}
-        onComplete={(created) => setProfile(created)}
+        onComplete={(created) => {
+          setPrimaryProfile(created);
+          handleSwitchAccount(created.userId);
+        }}
       />
     );
   }
 
-  if (!profile.active) {
-    return <SuspendedScreen profile={profile} />;
+  if (!activeProfile.active) {
+    return <SuspendedScreen profile={activeProfile} />;
   }
 
-  return <AlcoveAppShell profile={profile} />;
+  return (
+    <AlcoveAppShell
+      profile={activeProfile}
+      accounts={accounts}
+      authUid={firebaseUser.uid}
+      authEmail={firebaseUser.email || activeProfile.authEmail}
+      onSwitchAccount={handleSwitchAccount}
+      onAccountCreated={handleAccountCreated}
+    />
+  );
 }
 
 export default function App() {

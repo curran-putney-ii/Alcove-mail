@@ -1,0 +1,179 @@
+rules_version = '2';
+
+// Paste these rules into Firebase Console -> Firestore Database -> Rules
+// for database: ai-studio-android-alcove-d9e0069e-b173-4700-8773-971daf0b5cb7
+//
+// Supports:
+// - Existing 1-to-1 primary mailboxes at /users/{uid} and /mailboxes/{uid}/messages
+// - Multiple linked @alcovemail.com accounts per Google login (/users/{accountId} with authUid == request.auth.uid)
+// - Every new linked account strictly requires a fresh valid invite code redeemed in the same writeBatch
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9._-]+$');
+    }
+
+    function isBootstrapAdmin() {
+      return isSignedIn()
+        && request.auth.token.email == 'curranputney223@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        isBootstrapAdmin()
+        || (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'ADMIN'
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.active == true
+        )
+      );
+    }
+
+    function ownsAccount(accountId) {
+      return isSignedIn() && (
+        accountId == request.auth.uid
+        || (
+          exists(/databases/$(database)/documents/users/$(accountId))
+          && get(/databases/$(database)/documents/users/$(accountId)).data.authUid == request.auth.uid
+        )
+      );
+    }
+
+    function ownsAccountAfter(accountId) {
+      return isSignedIn() && (
+        accountId == request.auth.uid
+        || (
+          existsAfter(/databases/$(database)/documents/users/$(accountId))
+          && getAfter(/databases/$(database)/documents/users/$(accountId)).data.authUid == request.auth.uid
+        )
+      );
+    }
+
+    function isValidInviteRedemption(code) {
+      let invPath = /databases/$(database)/documents/invites/$(code);
+      let inv = get(invPath).data;
+      let invAfter = getAfter(invPath).data;
+      return exists(invPath)
+        && inv.revoked == false
+        && (!('expiresAt' in inv) || inv.expiresAt > request.time)
+        && (inv.maxUses == -1 || inv.usedCount < inv.maxUses)
+        && invAfter.usedCount == inv.usedCount + 1;
+    }
+
+    match /users/{accountId} {
+      allow get: if isSignedIn() && isValidId(accountId) && (
+        accountId == request.auth.uid
+        || resource.data.authUid == request.auth.uid
+        || isAdmin()
+      );
+
+      allow list: if isSignedIn() && (
+        resource.data.authUid == request.auth.uid
+        || isAdmin()
+      );
+
+      allow create: if isSignedIn() && isValidId(accountId)
+        && request.resource.data.userId == accountId
+        && request.resource.data.authUid == request.auth.uid
+        && request.resource.data.active == true
+        && request.resource.data.handle is string
+        && request.resource.data.handle.matches('^[a-z0-9._-]{2,32}$')
+        && request.resource.data.displayName is string
+        && request.resource.data.displayName.size() >= 2
+        && request.resource.data.displayName.size() <= 60
+        && !exists(/databases/$(database)/documents/directory/$(request.resource.data.handle))
+        && existsAfter(/databases/$(database)/documents/directory/$(request.resource.data.handle))
+        && (
+          // Bootstrap owner claiming primary admin mailbox
+          (accountId == request.auth.uid
+            && isBootstrapAdmin()
+            && request.resource.data.role == 'ADMIN')
+          // Primary OR linked extra mailbox redeemed with a valid invite code
+          || (request.resource.data.role == 'MEMBER'
+            && request.resource.data.invitedByCode is string
+            && isValidInviteRedemption(request.resource.data.invitedByCode))
+        );
+
+      allow update: if isSignedIn() && isValidId(accountId) && (
+        (
+          (accountId == request.auth.uid || resource.data.authUid == request.auth.uid)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+          && request.resource.data.displayName is string
+          && request.resource.data.displayName.size() >= 2
+          && request.resource.data.displayName.size() <= 60
+        )
+        || (
+          isAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'active', 'updatedAt'])
+        )
+      );
+
+      allow delete: if false;
+    }
+
+    match /directory/{handle} {
+      allow read: if isSignedIn();
+
+      allow create: if isSignedIn()
+        && handle.matches('^[a-z0-9._-]{2,32}$')
+        && request.resource.data.handle == handle
+        && request.resource.data.authUid == request.auth.uid
+        && request.resource.data.active == true
+        && existsAfter(/databases/$(database)/documents/users/$(request.resource.data.ownerUid))
+        && getAfter(/databases/$(database)/documents/users/$(request.resource.data.ownerUid)).data.authUid == request.auth.uid;
+
+      allow update: if isSignedIn() && (
+        (
+          (resource.data.ownerUid == request.auth.uid || resource.data.authUid == request.auth.uid)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+        )
+        || (
+          isAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'active', 'updatedAt'])
+        )
+      );
+
+      allow delete: if false;
+    }
+
+    match /invites/{code} {
+      allow get: if isSignedIn() && isValidId(code);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(code);
+      allow delete: if isAdmin() && isValidId(code);
+
+      allow update: if isAdmin() || (
+        isSignedIn()
+        && isValidId(code)
+        && resource.data.revoked == false
+        && (!('expiresAt' in resource.data) || resource.data.expiresAt > request.time)
+        && (resource.data.maxUses == -1 || resource.data.usedCount < resource.data.maxUses)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedCount', 'lastUsedByEmail', 'lastUsedAt', 'updatedAt'])
+        && request.resource.data.usedCount == resource.data.usedCount + 1
+      );
+    }
+
+    match /mailboxes/{mailboxId}/messages/{messageId} {
+      allow read, update, delete: if ownsAccount(mailboxId);
+
+      allow create: if isSignedIn() && isValidId(mailboxId) && isValidId(messageId)
+        && request.resource.data.ownerUid == mailboxId
+        && (
+          ownsAccountAfter(mailboxId)
+          || (
+            request.resource.data.folder == 'INBOX'
+            && request.resource.data.read == false
+            && request.resource.data.starred == false
+            && ownsAccount(request.resource.data.senderUid)
+          )
+        );
+    }
+  }
+}

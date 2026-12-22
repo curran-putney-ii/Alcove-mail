@@ -234,6 +234,14 @@ export function generateMessageId(): string {
   return `msg_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
+export function generateAccountId(): string {
+  const randomPart =
+    typeof crypto !== 'undefined' && crypto.randomUUID
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 20)
+      : `${Date.now()}${Math.random().toString(36).slice(2, 12)}`;
+  return `acct_${randomPart}`;
+}
+
 export function formatDisplayNameFromEmails(
   message: MailMessage,
   currentUserEmail: string,

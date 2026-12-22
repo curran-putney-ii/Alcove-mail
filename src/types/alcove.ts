@@ -7,6 +7,7 @@ export type ThemePreference = 'light' | 'dark' | 'system';
 
 export interface UserProfile {
   userId: string;
+  authUid?: string; // Firebase Auth uid that owns this mailbox (equals userId for primary account)
   email: string;
   handle: string;
   displayName: string;
@@ -20,7 +21,8 @@ export interface UserProfile {
 }
 
 export interface DirectoryEntry {
-  ownerUid: string;
+  ownerUid: string; // Mailbox ID (equals users/{id}.userId)
+  authUid?: string; // Firebase Auth uid owning this mailbox
   handle: string;
   email: string;
   displayName: string;

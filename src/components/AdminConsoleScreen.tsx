@@ -364,6 +364,11 @@ export function AdminConsoleScreen({
                         >
                           {member.role === 'ADMIN' ? 'Admin' : 'Member'}
                         </span>
+                        {member.authUid && member.authUid !== member.userId && (
+                          <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-surface-muted text-ink-secondary whitespace-nowrap">
+                            Linked
+                          </span>
+                        )}
                         {!member.active && (
                           <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-status-destructive/12 text-status-destructive whitespace-nowrap">
                             Suspended

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { signOut } from 'firebase/auth';
-import { Check, Cloud, Loader2, LogOut, Monitor, Moon, Sun } from 'lucide-react';
+import { Check, Cloud, Loader2, LogOut, Monitor, Moon, Plus, Sun } from 'lucide-react';
 import { AvatarCircle } from './AvatarCircle';
 import { useTheme } from '../context/ThemeContext';
 import { updateMemberDisplayName } from '../lib/alcoveService';
@@ -9,10 +9,19 @@ import type { ThemePreference, UserProfile } from '../types/alcove';
 
 interface SettingsScreenProps {
   profile: UserProfile;
+  accounts: UserProfile[];
+  onSwitchAccount: (accountId: string) => void;
+  onOpenAddAccount: () => void;
   onNotify: (text: string, tone?: 'default' | 'success' | 'error') => void;
 }
 
-export function SettingsScreen({ profile, onNotify }: SettingsScreenProps) {
+export function SettingsScreen({
+  profile,
+  accounts,
+  onSwitchAccount,
+  onOpenAddAccount,
+  onNotify,
+}: SettingsScreenProps) {
   const { preference, setPreference } = useTheme();
   const [displayName, setDisplayName] = useState(profile.displayName);
   const [saving, setSaving] = useState(false);
@@ -110,6 +119,53 @@ export function SettingsScreen({ profile, onNotify }: SettingsScreenProps) {
               <span className="text-[14px] text-ink-secondary shrink-0">Google account</span>
               <span className="text-[14px] text-ink truncate">{profile.authEmail}</span>
             </div>
+          </div>
+        </div>
+
+        {/* Linked Mailboxes Card */}
+        <div>
+          <h2 className="text-[12.5px] font-medium text-ink-secondary px-1 mb-2">
+            Linked Mailboxes
+          </h2>
+          <div className="rounded-[20px] bg-surface border border-hairline overflow-hidden divide-y divide-hairline">
+            {accounts.map((acct) => {
+              const isActive = acct.userId === profile.userId;
+              return (
+                <button
+                  key={acct.userId}
+                  type="button"
+                  onClick={() => onSwitchAccount(acct.userId)}
+                  className="w-full px-5 py-3.5 flex items-center gap-3 text-left hover:bg-surface-subtle transition-colors cursor-pointer"
+                >
+                  <AvatarCircle
+                    name={acct.displayName}
+                    email={acct.email}
+                    colorIndex={acct.avatarColorIndex}
+                    size="sm"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[14.5px] font-medium text-ink truncate">
+                      {acct.displayName}
+                    </div>
+                    <div className="text-[12.5px] text-ink-secondary truncate">
+                      {acct.email}
+                    </div>
+                  </div>
+                  {isActive && <Check className="w-4 h-4 text-accent shrink-0" />}
+                </button>
+              );
+            })}
+
+            <button
+              type="button"
+              onClick={onOpenAddAccount}
+              className="w-full px-5 py-3.5 flex items-center gap-3 text-left text-[14.5px] font-medium text-accent hover:bg-accent-soft/50 transition-colors cursor-pointer"
+            >
+              <div className="w-9 h-9 rounded-full bg-accent-soft flex items-center justify-center shrink-0">
+                <Plus className="w-4 h-4" />
+              </div>
+              <span>Add account with invite code</span>
+            </button>
           </div>
         </div>
 

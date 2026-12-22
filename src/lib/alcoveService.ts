@@ -16,6 +16,7 @@ import {
 import {
   ADMIN_BOOTSTRAP_EMAIL,
   ALCOVE_DOMAIN,
+  auth,
   db,
   handleFirestoreError,
   OperationType,
@@ -24,6 +25,7 @@ import {
   computeAvatarColorIndex,
   createSnippet,
   extractHandleFromEmail,
+  generateAccountId,
   generateMessageId,
   HANDLE_REGEX,
   normalizeHandle,
@@ -168,6 +170,7 @@ export async function claimAdminMailbox(params: {
 
   const userPayload = {
     userId: params.uid,
+    authUid: params.uid,
     email,
     handle: normalized,
     displayName: cleanName,
@@ -182,6 +185,7 @@ export async function claimAdminMailbox(params: {
   batch.set(doc(db, 'users', params.uid), userPayload);
   batch.set(doc(db, 'directory', normalized), {
     ownerUid: params.uid,
+    authUid: params.uid,
     handle: normalized,
     email,
     displayName: cleanName,
@@ -241,6 +245,7 @@ export async function redeemInviteAndCreateMailbox(params: {
   const batch = writeBatch(db);
   const userPayload = {
     userId: params.uid,
+    authUid: params.uid,
     email,
     handle: normalized,
     displayName: cleanName,
@@ -256,6 +261,7 @@ export async function redeemInviteAndCreateMailbox(params: {
   batch.set(doc(db, 'users', params.uid), userPayload);
   batch.set(doc(db, 'directory', normalized), {
     ownerUid: params.uid,
+    authUid: params.uid,
     handle: normalized,
     email,
     displayName: cleanName,
@@ -279,6 +285,90 @@ export async function redeemInviteAndCreateMailbox(params: {
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `invites/${code}`);
+  }
+
+  return {
+    ...userPayload,
+    createdAt: null,
+    updatedAt: null,
+  };
+}
+
+export async function createLinkedAccountWithInvite(params: {
+  authUid: string;
+  authEmail: string;
+  inviteCode: string;
+  handle: string;
+  displayName: string;
+}): Promise<UserProfile> {
+  const code = params.inviteCode.trim().toUpperCase();
+  const normalized = normalizeHandle(params.handle);
+  if (!HANDLE_REGEX.test(normalized)) {
+    throw new Error('Handle must be 2–32 lowercase characters (a–z, 0–9, ., _, -).');
+  }
+  const cleanName = params.displayName.trim();
+  if (cleanName.length < 2 || cleanName.length > 60) {
+    throw new Error('Display name must be between 2 and 60 characters.');
+  }
+
+  const inviteCheck = await validateInviteCode(code);
+  if (!inviteCheck.valid) {
+    throw new Error(inviteCheck.reason || 'Invite code is not valid.');
+  }
+
+  const avail = await checkHandleAvailability(normalized);
+  if (!avail.available) {
+    throw new Error(avail.reason || 'That handle is already taken.');
+  }
+
+  const accountId = generateAccountId();
+  const email = `${normalized}@${ALCOVE_DOMAIN}`;
+  const avatarColorIndex = computeAvatarColorIndex(email);
+  const now = serverTimestamp();
+
+  const batch = writeBatch(db);
+  const userPayload = {
+    userId: accountId,
+    authUid: params.authUid,
+    email,
+    handle: normalized,
+    displayName: cleanName,
+    authEmail: params.authEmail.toLowerCase(),
+    role: 'MEMBER' as const,
+    active: true,
+    avatarColorIndex,
+    invitedByCode: code,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  batch.set(doc(db, 'users', accountId), userPayload);
+  batch.set(doc(db, 'directory', normalized), {
+    ownerUid: accountId,
+    authUid: params.authUid,
+    handle: normalized,
+    email,
+    displayName: cleanName,
+    avatarColorIndex,
+    active: true,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const welcome = buildWelcomeMessage(accountId, email, cleanName, false);
+  batch.set(doc(db, 'mailboxes', accountId, 'messages', welcome.welcomeId), welcome.data);
+
+  batch.update(doc(db, 'invites', code), {
+    usedCount: increment(1),
+    lastUsedByEmail: email,
+    lastUsedAt: now,
+    updatedAt: now,
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `users/${accountId}`);
   }
 
   return {
@@ -608,7 +698,7 @@ export async function createInviteCode(params: {
     maxUses,
     usedCount: 0,
     revoked: false,
-    createdByUid: params.admin.userId,
+    createdByUid: auth.currentUser?.uid || params.admin.userId,
     createdByEmail: params.admin.email,
     createdAt: now,
     updatedAt: now,

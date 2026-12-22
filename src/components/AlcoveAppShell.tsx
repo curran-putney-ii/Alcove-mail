@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { collection, limit, onSnapshot, query } from 'firebase/firestore';
 import {
+  Check,
+  ChevronsUpDown,
   Folder,
   Inbox,
   Pencil,
+  Plus,
   Settings,
   Shield,
   Star,
 } from 'lucide-react';
+import { AddAccountModal } from './AddAccountModal';
 import { AlcoveLogo } from './AlcoveLogo';
 import { AvatarCircle } from './AvatarCircle';
 import { MailListPane } from './MailListPane';
@@ -46,6 +50,11 @@ import type {
 
 interface AlcoveAppShellProps {
   profile: UserProfile;
+  accounts: UserProfile[];
+  authUid: string;
+  authEmail: string;
+  onSwitchAccount: (accountId: string) => void;
+  onAccountCreated: (account: UserProfile) => void;
 }
 
 const FOLDER_TITLES: Record<MailFolder | 'STARRED', string> = {
@@ -57,13 +66,31 @@ const FOLDER_TITLES: Record<MailFolder | 'STARRED', string> = {
   TRASH: 'Trash',
 };
 
-export function AlcoveAppShell({ profile }: AlcoveAppShellProps) {
+export function AlcoveAppShell({
+  profile,
+  accounts,
+  authUid,
+  authEmail,
+  onSwitchAccount,
+  onAccountCreated,
+}: AlcoveAppShellProps) {
   const uid = profile.userId;
   const isAdmin = profile.role === 'ADMIN';
 
   const [navSection, setNavSection] = useState<NavSection>('MAIL');
   const [activeFolder, setActiveFolder] = useState<MailFolder>('INBOX');
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [addAccountOpen, setAddAccountOpen] = useState(false);
+
+  // Reset transient view state when switching between linked mailboxes
+  useEffect(() => {
+    setSelectedThreadId(null);
+    setComposeState(null);
+    setDeleteConfirmThread(null);
+    setSwitcherOpen(false);
+    setNavSection((prev) => (prev === 'ADMIN' && !isAdmin ? 'MAIL' : prev));
+  }, [uid, isAdmin]);
 
   const [messages, setMessages] = useState<MailMessage[]>([]);
   const [messagesLoading, setMessagesLoading] = useState(true);
@@ -476,25 +503,98 @@ export function AlcoveAppShell({ profile }: AlcoveAppShellProps) {
           })}
         </nav>
 
-        {/* Bottom Profile Summary */}
-        <button
-          type="button"
-          onClick={() => setNavSection('SETTINGS')}
-          className="mt-4 pt-4 border-t border-hairline flex items-center gap-2.5 px-2 text-left hover:opacity-80 transition-opacity cursor-pointer"
-        >
-          <AvatarCircle
-            name={profile.displayName}
-            email={profile.email}
-            colorIndex={profile.avatarColorIndex}
-            size="sm"
-          />
-          <div className="min-w-0 flex-1">
-            <div className="text-[13px] font-semibold text-ink truncate">
-              {profile.displayName}
+        {/* Bottom Account Switcher */}
+        <div className="mt-4 pt-4 border-t border-hairline relative">
+          {switcherOpen && (
+            <>
+              <div
+                className="fixed inset-0 z-40"
+                onClick={() => setSwitcherOpen(false)}
+              />
+              <div className="absolute left-0 bottom-[62px] w-[240px] z-50 rounded-[16px] bg-surface border border-hairline shadow-[0_12px_32px_rgba(0,0,0,0.1)] dark:shadow-[0_12px_32px_rgba(0,0,0,0.5)] overflow-hidden py-1.5 animate-sheet-in">
+                <div className="px-3.5 py-1.5 text-[11.5px] font-medium text-ink-secondary truncate">
+                  {authEmail}
+                </div>
+                <div className="my-1 border-t border-hairline" />
+                {accounts.map((acct) => {
+                  const isActive = acct.userId === profile.userId;
+                  return (
+                    <button
+                      key={acct.userId}
+                      type="button"
+                      onClick={() => {
+                        setSwitcherOpen(false);
+                        onSwitchAccount(acct.userId);
+                      }}
+                      className="w-full px-3 py-2 flex items-center gap-2.5 text-left hover:bg-surface-subtle transition-colors cursor-pointer"
+                    >
+                      <AvatarCircle
+                        name={acct.displayName}
+                        email={acct.email}
+                        colorIndex={acct.avatarColorIndex}
+                        size="xs"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[13px] font-medium text-ink truncate">
+                          {acct.displayName}
+                        </div>
+                        <div className="text-[11.5px] text-ink-secondary truncate">
+                          {acct.email}
+                        </div>
+                      </div>
+                      {isActive && <Check className="w-3.5 h-3.5 text-accent shrink-0" />}
+                    </button>
+                  );
+                })}
+                <div className="my-1 border-t border-hairline" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSwitcherOpen(false);
+                    setAddAccountOpen(true);
+                  }}
+                  className="w-full px-3 py-2 flex items-center gap-2.5 text-left text-[13px] font-medium text-accent hover:bg-accent-soft/50 transition-colors cursor-pointer"
+                >
+                  <Plus className="w-4 h-4 shrink-0" />
+                  <span>Add account</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSwitcherOpen(false);
+                    setNavSection('SETTINGS');
+                  }}
+                  className="w-full px-3 py-2 flex items-center gap-2.5 text-left text-[13px] text-ink-secondary hover:text-ink hover:bg-surface-subtle transition-colors cursor-pointer"
+                >
+                  <Settings className="w-4 h-4 shrink-0" />
+                  <span>Settings</span>
+                </button>
+              </div>
+            </>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setSwitcherOpen((v) => !v)}
+            className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-[12px] text-left hover:bg-surface-subtle transition-colors cursor-pointer"
+            aria-expanded={switcherOpen}
+            aria-label="Switch Alcove account"
+          >
+            <AvatarCircle
+              name={profile.displayName}
+              email={profile.email}
+              colorIndex={profile.avatarColorIndex}
+              size="sm"
+            />
+            <div className="min-w-0 flex-1">
+              <div className="text-[13px] font-semibold text-ink truncate">
+                {profile.displayName}
+              </div>
+              <div className="text-[11.5px] text-ink-secondary truncate">{profile.email}</div>
             </div>
-            <div className="text-[11.5px] text-ink-secondary truncate">{profile.email}</div>
-          </div>
-        </button>
+            <ChevronsUpDown className="w-3.5 h-3.5 text-ink-secondary shrink-0" />
+          </button>
+        </div>
       </aside>
 
       {/* Main Content Viewport */}
@@ -567,7 +667,13 @@ export function AlcoveAppShell({ profile }: AlcoveAppShellProps) {
         )}
 
         {navSection === 'SETTINGS' && (
-          <SettingsScreen profile={profile} onNotify={notify} />
+          <SettingsScreen
+            profile={profile}
+            accounts={accounts}
+            onSwitchAccount={onSwitchAccount}
+            onOpenAddAccount={() => setAddAccountOpen(true)}
+            onNotify={notify}
+          />
         )}
 
         {/* Mobile Floating Compose Pill */}
@@ -656,6 +762,19 @@ export function AlcoveAppShell({ profile }: AlcoveAppShellProps) {
         onConfirm={handleConfirmDeleteForever}
         onCancel={() => setDeleteConfirmThread(null)}
       />
+
+      {addAccountOpen && (
+        <AddAccountModal
+          authUid={authUid}
+          authEmail={authEmail}
+          onClose={() => setAddAccountOpen(false)}
+          onCreated={(created) => {
+            setAddAccountOpen(false);
+            onAccountCreated(created);
+            notify(`Added ${created.email}`, 'success');
+          }}
+        />
+      )}
 
       <Toast toast={toast} onDismiss={() => setToast(null)} />
     </div>
