@@ -14,6 +14,7 @@ export interface UserProfile {
   authEmail: string;
   role: UserRole;
   active: boolean;
+  suspensionReason?: string;
   avatarColorIndex: number;
   invitedByCode?: string;
   createdAt?: Timestamp | null;

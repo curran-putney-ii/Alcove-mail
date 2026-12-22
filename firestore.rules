@@ -115,7 +115,9 @@ service cloud.firestore {
         )
         || (
           isAdmin()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'active', 'updatedAt'])
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'active', 'suspensionReason', 'updatedAt'])
+          && (!('suspensionReason' in request.resource.data)
+            || (request.resource.data.suspensionReason is string && request.resource.data.suspensionReason.size() <= 240))
         )
       );
 

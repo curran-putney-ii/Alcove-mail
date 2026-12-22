@@ -34,6 +34,17 @@ export function SuspendedScreen({
           Access to <span className="text-ink font-medium">{profile.email}</span> has been temporarily paused by an administrator.
         </p>
 
+        {profile.suspensionReason && (
+          <div className="mt-5 rounded-[14px] bg-surface-subtle border border-hairline px-4 py-3 text-left">
+            <div className="text-[11.5px] font-medium text-ink-secondary mb-1">
+              Reason
+            </div>
+            <p className="text-[13.5px] text-ink leading-relaxed whitespace-pre-wrap break-words">
+              {profile.suspensionReason}
+            </p>
+          </div>
+        )}
+
         {otherAccounts.length > 0 && (
           <div className="mt-6 text-left">
             <div className="text-[12px] font-medium text-ink-secondary px-1 mb-2">

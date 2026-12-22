@@ -55,6 +55,8 @@ export function AdminConsoleScreen({
   const [busyMemberId, setBusyMemberId] = useState<string | null>(null);
   const [busyInviteCode, setBusyInviteCode] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<InviteRecord | null>(null);
+  const [suspendTarget, setSuspendTarget] = useState<UserProfile | null>(null);
+  const [suspendReason, setSuspendReason] = useState('');
 
   // New invite form state
   const [code, setCode] = useState(() => generateInviteCode());
@@ -159,15 +161,31 @@ export function AdminConsoleScreen({
 
   const handleToggleMemberActive = async (member: UserProfile) => {
     if (member.userId === currentAdmin.userId) return;
+    if (member.active) {
+      setSuspendReason('');
+      setSuspendTarget(member);
+      return;
+    }
     setBusyMemberId(member.userId);
     try {
-      await toggleMemberActiveStatus(member, !member.active);
-      onNotify(
-        !member.active
-          ? `Reactivated ${member.displayName}`
-          : `Suspended ${member.displayName}`,
-        'success'
-      );
+      await toggleMemberActiveStatus(member, true);
+      onNotify(`Reactivated ${member.displayName}`, 'success');
+    } catch (err) {
+      onNotify(extractFriendlyFirestoreMessage(err), 'error');
+    } finally {
+      setBusyMemberId(null);
+    }
+  };
+
+  const handleConfirmSuspend = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!suspendTarget) return;
+    setBusyMemberId(suspendTarget.userId);
+    try {
+      await toggleMemberActiveStatus(suspendTarget, false, suspendReason);
+      onNotify(`Suspended ${suspendTarget.displayName}`, 'success');
+      setSuspendTarget(null);
+      setSuspendReason('');
     } catch (err) {
       onNotify(extractFriendlyFirestoreMessage(err), 'error');
     } finally {
@@ -376,6 +394,11 @@ export function AdminConsoleScreen({
                         )}
                       </div>
                       <p className="text-[13px] text-ink-secondary truncate">{member.email}</p>
+                      {!member.active && member.suspensionReason && (
+                        <p className="mt-1 text-[12.5px] text-status-destructive/90 leading-snug">
+                          Reason: {member.suspensionReason}
+                        </p>
+                      )}
                     </div>
                   </div>
 
@@ -572,6 +595,88 @@ export function AdminConsoleScreen({
                 >
                   {creating && <Loader2 className="w-4 h-4 animate-spin" />}
                   Create Invite
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {suspendTarget && (
+        <div
+          className="fixed inset-0 z-[75] bg-black/40 backdrop-blur-[2px] flex items-center justify-center p-4 animate-fade-in"
+          onClick={() => {
+            if (!busyMemberId) setSuspendTarget(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Suspend mailbox"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[420px] rounded-[24px] bg-surface border border-hairline p-6 animate-sheet-in"
+          >
+            <div className="flex items-start justify-between gap-3 mb-3">
+              <div className="min-w-0">
+                <h2 className="text-[20px] font-semibold tracking-title text-ink">
+                  Suspend mailbox?
+                </h2>
+                <p className="mt-1 text-[13.5px] text-ink-secondary truncate">
+                  {suspendTarget.displayName} · {suspendTarget.email}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={Boolean(busyMemberId)}
+                onClick={() => setSuspendTarget(null)}
+                aria-label="Close"
+                className="w-8 h-8 rounded-[10px] flex items-center justify-center text-ink-secondary hover:text-ink hover:bg-surface-muted transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmSuspend} className="mt-4 space-y-4">
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label
+                    htmlFor="suspend-reason"
+                    className="text-[13px] font-medium text-ink"
+                  >
+                    Reason <span className="text-ink-secondary font-normal">(shown to user)</span>
+                  </label>
+                  <span className="text-[11.5px] text-ink-secondary tabular-nums">
+                    {suspendReason.length}/240
+                  </span>
+                </div>
+                <textarea
+                  id="suspend-reason"
+                  rows={3}
+                  autoFocus
+                  maxLength={240}
+                  value={suspendReason}
+                  onChange={(e) => setSuspendReason(e.target.value)}
+                  placeholder="Optional reason for suspending this mailbox…"
+                  className="w-full px-3.5 py-2.5 rounded-[12px] bg-surface-subtle border border-outline-input text-[14px] text-ink placeholder:text-ink-secondary/60 focus:outline-none focus:border-accent resize-none leading-relaxed"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={Boolean(busyMemberId)}
+                  onClick={() => setSuspendTarget(null)}
+                  className="h-10 px-4 rounded-[12px] bg-surface-muted text-ink text-[14px] font-medium hover:opacity-85 transition-opacity cursor-pointer disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={Boolean(busyMemberId)}
+                  className="h-10 px-4 rounded-[12px] bg-status-destructive hover:opacity-90 text-white text-[14px] font-medium inline-flex items-center gap-2 transition-opacity cursor-pointer disabled:opacity-50"
+                >
+                  {busyMemberId && <Loader2 className="w-4 h-4 animate-spin" />}
+                  Suspend
                 </button>
               </div>
             </form>

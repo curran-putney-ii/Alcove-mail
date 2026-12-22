@@ -1,6 +1,7 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -654,14 +655,24 @@ export async function updateMemberDisplayName(
 
 export async function toggleMemberActiveStatus(
   member: UserProfile,
-  nextActive: boolean
+  nextActive: boolean,
+  reason?: string
 ): Promise<void> {
   const batch = writeBatch(db);
   const now = serverTimestamp();
-  batch.update(doc(db, 'users', member.userId), {
+  const cleanReason = (reason || '').trim().slice(0, 240);
+
+  const userUpdates: Record<string, unknown> = {
     active: nextActive,
     updatedAt: now,
-  });
+  };
+  if (nextActive || !cleanReason) {
+    userUpdates.suspensionReason = deleteField();
+  } else {
+    userUpdates.suspensionReason = cleanReason;
+  }
+
+  batch.update(doc(db, 'users', member.userId), userUpdates);
   batch.update(doc(db, 'directory', member.handle), {
     active: nextActive,
     updatedAt: now,
