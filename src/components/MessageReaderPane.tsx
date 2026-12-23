@@ -123,6 +123,7 @@ export function MessageReaderPane({
       .find(
         (m) =>
           m.senderUid !== 'alcove-system' &&
+          m.senderUid !== 'alcove-moderation' &&
           m.senderEmail.toLowerCase() !== currentUserEmail.toLowerCase()
       ) || null;
 

@@ -148,7 +148,7 @@ service cloud.firestore {
         )
         || (
           isAdmin()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'active', 'updatedAt'])
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'active', 'role', 'updatedAt'])
         )
       );
 
@@ -187,6 +187,21 @@ service cloud.firestore {
             && request.resource.data.read == false
             && request.resource.data.starred == false
             && ownsAccount(request.resource.data.senderUid)
+          )
+          || (
+            // Automated moderation alerts strictly to active ADMIN mailboxes
+            request.resource.data.folder == 'INBOX'
+            && request.resource.data.read == false
+            && request.resource.data.starred == false
+            && request.resource.data.senderUid == 'alcove-moderation'
+            && request.resource.data.senderEmail == 'moderation@alcovemail.com'
+            && request.resource.data.subject is string
+            && request.resource.data.subject.size() <= 200
+            && request.resource.data.body is string
+            && request.resource.data.body.size() <= 4000
+            && exists(/databases/$(database)/documents/users/$(mailboxId))
+            && get(/databases/$(database)/documents/users/$(mailboxId)).data.role == 'ADMIN'
+            && get(/databases/$(database)/documents/users/$(mailboxId)).data.active == true
           )
         );
     }
@@ -235,15 +250,31 @@ service cloud.firestore {
         && request.resource.data.bodySnippet.size() <= 600;
       allow update: if isAdmin() && isValidId(reportId)
         && request.resource.data.status in ['OPEN', 'RESOLVED', 'DISMISSED']
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'adminNote', 'quarantineId', 'resolvedByEmail', 'resolvedAt', 'updatedAt']);
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'adminNote', 'quarantineId', 'autoPullPending', 'resolvedByEmail', 'resolvedAt', 'updatedAt']);
       allow delete: if isAdmin() && isValidId(reportId);
     }
 
     match /quarantine/{quarantineId} {
-      allow get, list, create, update, delete: if isAdmin() && isValidId(quarantineId);
+      allow get, list, update, delete: if isAdmin() && isValidId(quarantineId);
+      allow create: if isSignedIn() && isValidId(quarantineId) && (
+        isAdmin()
+        || (
+          request.resource.data.status == 'QUARANTINED'
+          && request.resource.data.reason in ['PHISHING', 'SPAM']
+          && ownsAccount(request.resource.data.reporterUid)
+          && request.resource.data.subject is string
+          && request.resource.data.subject.size() <= 200
+          && request.resource.data.body is string
+          && request.resource.data.body.size() <= 50000
+        )
+      );
 
       match /copies/{copyId} {
-        allow get, list, create, update, delete: if isAdmin() && isValidId(quarantineId) && isValidId(copyId);
+        allow get, list, update, delete: if isAdmin() && isValidId(quarantineId) && isValidId(copyId);
+        allow create: if isSignedIn() && isValidId(quarantineId) && isValidId(copyId) && (
+          isAdmin()
+          || ownsAccount(request.resource.data.ownerUid)
+        );
       }
     }
   }

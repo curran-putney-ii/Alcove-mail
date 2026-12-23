@@ -21,17 +21,21 @@ import { FoldersScreen } from './FoldersScreen';
 import { AdminConsoleScreen } from './AdminConsoleScreen';
 import { ReportPhishingModal } from './ReportPhishingModal';
 import { SettingsScreen } from './SettingsScreen';
+import { PWAInstallButton } from './PWAInstallButton';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Toast, type ToastMessage } from './Toast';
 import {
   batchUpdateMessages,
   blockSender,
+  completeDomainQuarantinePull,
   DEFAULT_MAILBOX_PREFERENCES,
   deleteMessagesForever,
   formatWithSignature,
+  MODERATION_SENDER_UID,
   recordAutoReplySent,
   sendMailMessage,
   shouldSendAutoReply,
+  syncAdminDirectoryRole,
   unblockSender,
 } from '../lib/alcoveService';
 import {
@@ -118,6 +122,7 @@ export function AlcoveAppShell({
   const [blockedSenders, setBlockedSenders] = useState<BlockedSender[]>([]);
   const autoReplyAttemptedRef = useRef<Set<string>>(new Set());
   const spamFilteredRef = useRef<Set<string>>(new Set());
+  const autoPullAttemptedRef = useRef<Set<string>>(new Set());
 
   const [composeState, setComposeState] = useState<ComposeInitialState | null>(null);
   const [reportTargetMsg, setReportTargetMsg] = useState<MailMessage | null>(null);
@@ -253,7 +258,7 @@ export function AlcoveAppShell({
     const eligible = messages.filter((msg) => {
       if (autoReplyAttemptedRef.current.has(msg.id)) return false;
       if (msg.folder !== 'INBOX' || msg.read || msg.isAutoReply) return false;
-      if (msg.senderUid === 'alcove-system') return false;
+      if (msg.senderUid === 'alcove-system' || msg.senderUid === MODERATION_SENDER_UID) return false;
       if (msg.senderEmail.toLowerCase() === profile.email.toLowerCase()) return false;
       if (blockedEmails.has(msg.senderEmail.trim().toLowerCase())) return false;
       const msgMs = timestampToMillis(msg.createdAt);
@@ -396,6 +401,60 @@ export function AlcoveAppShell({
       unsubQuarantine();
     };
   }, [isAdmin, uid]);
+
+  // Ensure active admin accounts have role: 'ADMIN' on their /directory entry so moderation alerts reach them
+  useEffect(() => {
+    if (!isAdmin || !profile.active) return;
+    void syncAdminDirectoryRole(profile);
+  }, [isAdmin, profile]);
+
+  // Complete domain-wide quarantine sweep for any report flagged autoPullPending
+  useEffect(() => {
+    if (!isAdmin || members.length === 0 || safetyReports.length === 0) return;
+
+    const pending = safetyReports.filter(
+      (r) =>
+        r.autoPullPending &&
+        Boolean(r.quarantineId) &&
+        !autoPullAttemptedRef.current.has(r.id)
+    );
+    if (pending.length === 0) return;
+
+    let cancelled = false;
+    void (async () => {
+      for (const r of pending) {
+        if (cancelled || !r.quarantineId) return;
+        autoPullAttemptedRef.current.add(r.id);
+        try {
+          const extraCount = await completeDomainQuarantinePull({
+            report: {
+              id: r.id,
+              quarantineId: r.quarantineId,
+              threadId: r.threadId,
+              messageId: r.messageId,
+              reportedSenderEmail: r.reportedSenderEmail,
+              reportedSenderName: r.reportedSenderName,
+              reportedSenderUid: r.reportedSenderUid,
+              subject: r.subject,
+            },
+            members,
+          });
+          if (!cancelled && extraCount > 0) {
+            notify(
+              `Quarantined ${extraCount} additional ${extraCount === 1 ? 'copy' : 'copies'} of "${r.subject || '(No subject)'}"`
+            );
+          }
+        } catch (err) {
+          console.warn('Auto-quarantine sweep warning:', extractFriendlyFirestoreMessage(err));
+          autoPullAttemptedRef.current.delete(r.id);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdmin, members, safetyReports, notify]);
 
   const directoryMap = useMemo(() => {
     const map = new Map<string, DirectoryEntry>();
@@ -781,7 +840,10 @@ export function AlcoveAppShell({
         </nav>
 
         {/* Bottom Account Switcher */}
-        <div className="mt-4 pt-4 border-t border-hairline relative">
+        <div className="mt-4">
+          <PWAInstallButton variant="rail" />
+        </div>
+        <div className="pt-4 border-t border-hairline relative">
           {switcherOpen && (
             <>
               <div
@@ -1073,19 +1135,28 @@ export function AlcoveAppShell({
           message={reportTargetMsg}
           alreadyBlocked={blockedEmails.has(reportTargetMsg.senderEmail.trim().toLowerCase())}
           onClose={() => setReportTargetMsg(null)}
-          onSubmitted={({ movedToSpam, blocked }) => {
+          onSubmitted={({ movedToSpam, blocked, autoQuarantined }) => {
             setReportTargetMsg(null);
-            if (movedToSpam) setSelectedThreadId(null);
+            if (autoQuarantined || movedToSpam) setSelectedThreadId(null);
             const extras = [
-              movedToSpam ? 'moved to Spam' : '',
+              !autoQuarantined && movedToSpam ? 'moved to Spam' : '',
               blocked ? 'sender blocked' : '',
             ].filter(Boolean);
-            notify(
-              extras.length > 0
-                ? `Report sent (${extras.join(', ')})`
-                : 'Report sent to admins',
-              'success'
-            );
+            if (autoQuarantined) {
+              notify(
+                extras.length > 0
+                  ? `Quarantined for review — admins alerted (${extras.join(', ')})`
+                  : 'Quarantined for review — admins alerted',
+                'success'
+              );
+            } else {
+              notify(
+                extras.length > 0
+                  ? `Report sent — admins alerted (${extras.join(', ')})`
+                  : 'Report sent — admins alerted',
+                'success'
+              );
+            }
           }}
         />
       )}

@@ -199,6 +199,7 @@ export async function claimAdminMailbox(params: {
     displayName: cleanName,
     avatarColorIndex,
     active: true,
+    role: 'ADMIN',
     createdAt: now,
     updatedAt: now,
   });
@@ -979,6 +980,127 @@ export async function unblockSender(mailboxId: string, blockIdOrEmail: string): 
   }
 }
 
+// --- Moderation Email Alerts & Auto-Quarantine on Report ---
+
+export const MODERATION_SENDER_UID = 'alcove-moderation';
+export const MODERATION_SENDER_EMAIL = `moderation@${ALCOVE_DOMAIN}`;
+
+export async function syncAdminDirectoryRole(profile: UserProfile): Promise<void> {
+  if (profile.role !== 'ADMIN' || !profile.handle) return;
+  try {
+    const dirRef = doc(db, 'directory', profile.handle);
+    const snap = await getDoc(dirRef);
+    if (!snap.exists()) return;
+    if (snap.data()?.role === 'ADMIN') return;
+    await updateDoc(dirRef, {
+      role: 'ADMIN',
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // non-fatal sync
+  }
+}
+
+async function sendModerationAlertsToAdmins(params: {
+  reason: SafetyReportReason;
+  reporterName: string;
+  reporterEmail: string;
+  reportedSenderEmail: string;
+  reportedSenderName: string;
+  subject: string;
+  bodySnippet: string;
+  details: string;
+  autoQuarantined: boolean;
+}): Promise<number> {
+  let adminEntries: DirectoryEntry[] = [];
+  try {
+    const snap = await getDocs(query(collection(db, 'directory'), limit(200)));
+    adminEntries = snap.docs
+      .map((d) => d.data() as DirectoryEntry)
+      .filter((e) => e.role === 'ADMIN' && e.active && e.ownerUid);
+  } catch (err) {
+    console.warn('Could not load admin directory entries for moderation alert:', err);
+    return 0;
+  }
+
+  if (adminEntries.length === 0) return 0;
+
+  const reasonLabel =
+    params.reason === 'PHISHING'
+      ? 'Phishing'
+      : params.reason === 'SPAM'
+      ? 'Spam'
+      : params.reason === 'IMPERSONATION'
+      ? 'Impersonation'
+      : 'Harassment';
+
+  const cleanSubject = (params.subject || '(No subject)').slice(0, 140);
+  const alertSubject = params.autoQuarantined
+    ? `[Quarantined] ${reasonLabel} report: ${cleanSubject}`
+    : `[Safety Report] ${reasonLabel}: ${cleanSubject}`;
+
+  const lines = [
+    `A new ${reasonLabel.toLowerCase()} report needs admin review.`,
+    '',
+    `Status: ${params.autoQuarantined ? 'Automatically quarantined until reviewed' : 'Open safety report (awaiting review)'}`,
+    `Reported by: ${params.reporterName} <${params.reporterEmail}>`,
+    `Reported sender: ${params.reportedSenderName || params.reportedSenderEmail} <${params.reportedSenderEmail}>`,
+    `Original subject: ${cleanSubject}`,
+  ];
+  if (params.details.trim()) {
+    lines.push(`Reporter note: ${params.details.trim()}`);
+  }
+  if (params.bodySnippet.trim()) {
+    lines.push('', `Preview:`, params.bodySnippet.trim().slice(0, 500));
+  }
+  lines.push(
+    '',
+    `Open Admin → Safety Reports or Admin → Quarantine to inspect the message, pull any remaining copies, release it back out, or suspend/delete the sender.`
+  );
+  const alertBody = lines.join('\n').slice(0, 3900);
+  const snippet = createSnippet(alertBody);
+
+  const uniqueAdmins = new Map<string, DirectoryEntry>();
+  for (const entry of adminEntries) {
+    uniqueAdmins.set(entry.ownerUid, entry);
+  }
+
+  let sentCount = 0;
+  const now = serverTimestamp();
+  const batch = writeBatch(db);
+  for (const adminEntry of uniqueAdmins.values()) {
+    const msgId = generateMessageId();
+    const threadId = generateMessageId();
+    batch.set(doc(db, 'mailboxes', adminEntry.ownerUid, 'messages', msgId), {
+      threadId,
+      ownerUid: adminEntry.ownerUid,
+      ownerEmail: adminEntry.email,
+      senderUid: MODERATION_SENDER_UID,
+      senderEmail: MODERATION_SENDER_EMAIL,
+      senderName: 'Alcove Moderation',
+      recipientEmails: adminEntry.email,
+      ccEmails: '',
+      subject: alertSubject.slice(0, 200),
+      body: alertBody,
+      snippet,
+      folder: 'INBOX',
+      read: false,
+      starred: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    sentCount += 1;
+  }
+
+  try {
+    await batch.commit();
+    return sentCount;
+  } catch (err) {
+    console.warn('Moderation alert email batch failed:', err);
+    return 0;
+  }
+}
+
 // --- Safety Reports (Phishing / Spam / Harassment / Impersonation) ---
 
 export async function submitSafetyReport(params: {
@@ -988,29 +1110,110 @@ export async function submitSafetyReport(params: {
   details: string;
   moveToSpam: boolean;
   blockThisSender: boolean;
-}): Promise<string> {
+}): Promise<{ reportId: string; quarantineId?: string; autoQuarantined: boolean }> {
   const reportId = generateMessageId();
   const path = `safetyReports/${reportId}`;
-  const payload = {
+  const autoQuarantined = params.reason === 'PHISHING' || params.reason === 'SPAM';
+  const bodySnippet = (params.message.body || '').replace(/\s+/g, ' ').trim().slice(0, 600);
+  const cleanDetails = params.details.trim().slice(0, 500);
+  const cleanSubject = (params.message.subject || '(No subject)').slice(0, 200);
+  const cleanSenderEmail = params.message.senderEmail.trim().toLowerCase().slice(0, 120);
+
+  let quarantineId: string | undefined;
+
+  if (autoQuarantined) {
+    quarantineId = generateMessageId();
+    const copyId = generateMessageId();
+    const now = serverTimestamp();
+
+    const qPayload: Record<string, unknown> = {
+      threadId: (params.message.threadId || params.message.id).slice(0, 128),
+      senderUid: (params.message.senderUid || '').slice(0, 128),
+      senderEmail: cleanSenderEmail,
+      senderName: (params.message.senderName || cleanSenderEmail).slice(0, 80),
+      recipientEmails: params.message.recipientEmails || params.reporter.email,
+      ccEmails: params.message.ccEmails || '',
+      subject: cleanSubject,
+      body: (params.message.body || '').slice(0, 50000),
+      snippet: createSnippet(params.message.body || ''),
+      reason: params.reason,
+      sourceReportId: reportId,
+      reporterUid: params.reporter.userId,
+      autoQuarantined: true,
+      status: 'QUARANTINED',
+      pulledFromCount: 1,
+      quarantinedByEmail: params.reporter.email,
+      quarantinedAt: now,
+      updatedAt: now,
+    };
+    if (params.message.attachmentName) {
+      qPayload.attachmentName = params.message.attachmentName;
+    }
+
+    const copyPayload: Record<string, unknown> = {
+      ownerUid: params.reporter.userId,
+      ownerEmail: params.reporter.email,
+      originalMessageId: params.message.id,
+      originalFolder: params.message.folder,
+      originalRead: Boolean(params.message.read),
+      originalStarred: Boolean(params.message.starred),
+      threadId: params.message.threadId || params.message.id,
+      senderUid: params.message.senderUid || '',
+      senderEmail: cleanSenderEmail,
+      senderName: params.message.senderName || cleanSenderEmail,
+      recipientEmails: params.message.recipientEmails || '',
+      ccEmails: params.message.ccEmails || '',
+      subject: cleanSubject,
+      body: (params.message.body || '').slice(0, 50000),
+      snippet: params.message.snippet || createSnippet(params.message.body || ''),
+    };
+    if (params.message.attachmentName) {
+      copyPayload.attachmentName = params.message.attachmentName;
+    }
+    if (params.message.isAutoReply) {
+      copyPayload.isAutoReply = true;
+    }
+    if (params.message.createdAt) {
+      copyPayload.originalCreatedAt = params.message.createdAt;
+    }
+
+    const qBatch = writeBatch(db);
+    qBatch.set(doc(db, 'quarantine', quarantineId), qPayload);
+    qBatch.set(doc(db, 'quarantine', quarantineId, 'copies', copyId), copyPayload);
+    qBatch.delete(doc(db, 'mailboxes', params.reporter.userId, 'messages', params.message.id));
+
+    try {
+      await qBatch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `quarantine/${quarantineId}`);
+    }
+  }
+
+  const reportPayload: Record<string, unknown> = {
     reporterUid: params.reporter.userId,
     reporterEmail: params.reporter.email.slice(0, 120),
     reporterName: params.reporter.displayName.slice(0, 80),
     reportedSenderUid: (params.message.senderUid || '').slice(0, 128),
-    reportedSenderEmail: params.message.senderEmail.trim().toLowerCase().slice(0, 120),
+    reportedSenderEmail: cleanSenderEmail,
     reportedSenderName: (params.message.senderName || '').slice(0, 80),
     messageId: params.message.id.slice(0, 128),
     threadId: (params.message.threadId || params.message.id).slice(0, 128),
-    subject: (params.message.subject || '(No subject)').slice(0, 200),
-    bodySnippet: (params.message.body || '').replace(/\s+/g, ' ').trim().slice(0, 600),
+    subject: cleanSubject,
+    bodySnippet,
     reason: params.reason,
-    details: params.details.trim().slice(0, 500),
+    details: cleanDetails,
     status: 'OPEN' as SafetyReportStatus,
+    autoQuarantined,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
+  if (quarantineId) {
+    reportPayload.quarantineId = quarantineId;
+    reportPayload.autoPullPending = true;
+  }
 
   try {
-    await setDoc(doc(db, 'safetyReports', reportId), payload);
+    await setDoc(doc(db, 'safetyReports', reportId), reportPayload);
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -1024,14 +1227,27 @@ export async function submitSafetyReport(params: {
     });
   }
 
-  if (params.moveToSpam) {
+  if (!autoQuarantined && params.moveToSpam) {
     await updateMessageFields(params.reporter.userId, params.message.id, {
       folder: 'SPAM',
       read: true,
     });
   }
 
-  return reportId;
+  // Send moderation email alert to every active admin mailbox
+  await sendModerationAlertsToAdmins({
+    reason: params.reason,
+    reporterName: params.reporter.displayName,
+    reporterEmail: params.reporter.email,
+    reportedSenderEmail: cleanSenderEmail,
+    reportedSenderName: params.message.senderName || cleanSenderEmail,
+    subject: cleanSubject,
+    bodySnippet,
+    details: cleanDetails,
+    autoQuarantined,
+  });
+
+  return { reportId, quarantineId, autoQuarantined };
 }
 
 export async function updateSafetyReportStatus(params: {
@@ -1357,6 +1573,108 @@ export async function deleteQuarantinedItem(quarantineId: string): Promise<void>
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `quarantine/${quarantineId}`);
   }
+}
+
+export async function completeDomainQuarantinePull(params: {
+  report: {
+    id: string;
+    quarantineId: string;
+    threadId: string;
+    messageId: string;
+    reportedSenderEmail: string;
+    reportedSenderName: string;
+    reportedSenderUid: string;
+    subject: string;
+  };
+  members: UserProfile[];
+}): Promise<number> {
+  const { report, members } = params;
+  const targetSender = report.reportedSenderEmail.trim().toLowerCase();
+  const targetSubject = (report.subject || '').trim();
+  const matchedMap = new Map<
+    string,
+    { ownerUid: string; ownerEmail: string; id: string; data: Omit<MailMessage, 'id'> }
+  >();
+
+  for (const member of members) {
+    const uid = member.userId;
+    try {
+      const bySenderSnap = await getDocs(
+        query(
+          collection(db, 'mailboxes', uid, 'messages'),
+          where('senderEmail', '==', targetSender),
+          limit(200)
+        )
+      );
+      for (const docSnap of bySenderSnap.docs) {
+        const data = docSnap.data() as Omit<MailMessage, 'id'>;
+        if (data.folder === 'DRAFTS') continue;
+        const msgSubject = (data.subject || '').trim();
+        const isMatch =
+          docSnap.id === report.messageId ||
+          (report.threadId && data.threadId === report.threadId && msgSubject === targetSubject) ||
+          (targetSubject !== '' && msgSubject === targetSubject);
+        if (isMatch) {
+          matchedMap.set(`${uid}/${docSnap.id}`, {
+            ownerUid: uid,
+            ownerEmail: data.ownerEmail || member.email,
+            id: docSnap.id,
+            data,
+          });
+        }
+      }
+    } catch {
+      // skip unreachable mailbox
+    }
+  }
+
+  const extraCopies = Array.from(matchedMap.values());
+  const chunkSize = 180;
+  for (let i = 0; i < extraCopies.length; i += chunkSize) {
+    const chunk = extraCopies.slice(i, i + chunkSize);
+    const batch = writeBatch(db);
+    for (const item of chunk) {
+      const copyId = generateMessageId();
+      const copyPayload: Record<string, unknown> = {
+        ownerUid: item.ownerUid,
+        ownerEmail: item.ownerEmail,
+        originalMessageId: item.id,
+        originalFolder: item.data.folder,
+        originalRead: Boolean(item.data.read),
+        originalStarred: Boolean(item.data.starred),
+        threadId: item.data.threadId || report.threadId,
+        senderUid: item.data.senderUid || report.reportedSenderUid,
+        senderEmail: item.data.senderEmail || targetSender,
+        senderName: item.data.senderName || report.reportedSenderName,
+        recipientEmails: item.data.recipientEmails || '',
+        ccEmails: item.data.ccEmails || '',
+        subject: item.data.subject || report.subject || '(No subject)',
+        body: item.data.body || '',
+        snippet: item.data.snippet || createSnippet(item.data.body || ''),
+      };
+      if (item.data.attachmentName) copyPayload.attachmentName = item.data.attachmentName;
+      if (item.data.isAutoReply) copyPayload.isAutoReply = true;
+      if (item.data.createdAt) copyPayload.originalCreatedAt = item.data.createdAt;
+      batch.set(doc(db, 'quarantine', report.quarantineId, 'copies', copyId), copyPayload);
+      batch.delete(doc(db, 'mailboxes', item.ownerUid, 'messages', item.id));
+    }
+    await batch.commit();
+  }
+
+  const finalizeBatch = writeBatch(db);
+  if (extraCopies.length > 0) {
+    finalizeBatch.update(doc(db, 'quarantine', report.quarantineId), {
+      pulledFromCount: increment(extraCopies.length),
+      updatedAt: serverTimestamp(),
+    });
+  }
+  finalizeBatch.update(doc(db, 'safetyReports', report.id), {
+    autoPullPending: false,
+    updatedAt: serverTimestamp(),
+  });
+  await finalizeBatch.commit();
+
+  return extraCopies.length;
 }
 
 export type { EmailTemplate };

@@ -4,6 +4,7 @@ import { collection, doc, limit, onSnapshot, query, where } from 'firebase/fires
 import { AlcoveLogo } from './components/AlcoveLogo';
 import { AlcoveAppShell } from './components/AlcoveAppShell';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { OnboardingScreen } from './components/OnboardingScreen';
 import { SignInScreen } from './components/SignInScreen';
 import { SuspendedScreen } from './components/SuspendedScreen';
@@ -220,6 +221,7 @@ export default function App() {
     <ThemeProvider>
       <ErrorBoundary>
         <AlcoveRoot />
+        <OfflineIndicator />
       </ErrorBoundary>
     </ThemeProvider>
   );

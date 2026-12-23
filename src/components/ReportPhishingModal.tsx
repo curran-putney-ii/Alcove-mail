@@ -9,7 +9,7 @@ interface ReportPhishingModalProps {
   message: MailMessage;
   alreadyBlocked: boolean;
   onClose: () => void;
-  onSubmitted: (params: { movedToSpam: boolean; blocked: boolean }) => void;
+  onSubmitted: (params: { movedToSpam: boolean; blocked: boolean; autoQuarantined: boolean }) => void;
 }
 
 const REASONS: {
@@ -53,22 +53,25 @@ export function ReportPhishingModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const isAutoQuarantine = reason === 'PHISHING' || reason === 'SPAM';
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setSubmitting(true);
     try {
-      await submitSafetyReport({
+      const result = await submitSafetyReport({
         reporter,
         message,
         reason,
         details,
-        moveToSpam,
+        moveToSpam: isAutoQuarantine ? false : moveToSpam,
         blockThisSender: blockThisSender && !alreadyBlocked,
       });
       onSubmitted({
-        movedToSpam: moveToSpam,
+        movedToSpam: !result.autoQuarantined && moveToSpam,
         blocked: blockThisSender && !alreadyBlocked,
+        autoQuarantined: result.autoQuarantined,
       });
     } catch (err) {
       setError(extractFriendlyFirestoreMessage(err));
@@ -161,28 +164,45 @@ export function ReportPhishingModal({
             />
           </div>
 
-          <div className="space-y-2 rounded-[14px] bg-surface-subtle border border-hairline px-3.5 py-3">
-            <label className="flex items-center gap-2.5 text-[13px] text-ink cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={moveToSpam}
-                onChange={(e) => setMoveToSpam(e.target.checked)}
-                className="rounded accent-accent"
-              />
-              <span>Move this message to Spam</span>
-            </label>
-            {!alreadyBlocked && (
-              <label className="flex items-center gap-2.5 text-[13px] text-ink cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={blockThisSender}
-                  onChange={(e) => setBlockThisSender(e.target.checked)}
-                  className="rounded accent-accent"
-                />
-                <span>Block future mail from {message.senderEmail}</span>
-              </label>
-            )}
-          </div>
+          {isAutoQuarantine ? (
+            <div className="rounded-[14px] bg-status-warning/10 border border-status-warning/25 px-3.5 py-3 flex items-start gap-2.5 text-[12.5px] leading-snug text-ink">
+              <ShieldAlert className="w-4 h-4 text-status-warning shrink-0 mt-0.5" />
+              <span>
+                This message will be quarantined immediately until an admin reviews it, and all admins will be emailed by Alcove Moderation.
+              </span>
+            </div>
+          ) : (
+            <p className="text-[12.5px] text-ink-secondary px-1">
+              All admins will be emailed by Alcove Moderation to review this report.
+            </p>
+          )}
+
+          {(!isAutoQuarantine || !alreadyBlocked) && (
+            <div className="space-y-2 rounded-[14px] bg-surface-subtle border border-hairline px-3.5 py-3">
+              {!isAutoQuarantine && (
+                <label className="flex items-center gap-2.5 text-[13px] text-ink cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={moveToSpam}
+                    onChange={(e) => setMoveToSpam(e.target.checked)}
+                    className="rounded accent-accent"
+                  />
+                  <span>Move this message to Spam</span>
+                </label>
+              )}
+              {!alreadyBlocked && (
+                <label className="flex items-center gap-2.5 text-[13px] text-ink cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={blockThisSender}
+                    onChange={(e) => setBlockThisSender(e.target.checked)}
+                    className="rounded accent-accent"
+                  />
+                  <span>Block future mail from {message.senderEmail}</span>
+                </label>
+              )}
+            </div>
+          )}
 
           {error && (
             <p className="flex items-start gap-2 text-[13px] text-status-destructive">

@@ -90,6 +90,8 @@ export function AdminConsoleScreen({
   const [deletingMember, setDeletingMember] = useState(false);
   const [suspendTarget, setSuspendTarget] = useState<UserProfile | null>(null);
   const [suspendReason, setSuspendReason] = useState('');
+  const [suspendForPhishing, setSuspendForPhishing] = useState(false);
+  const [selectedLinkedIds, setSelectedLinkedIds] = useState<Set<string>>(new Set());
   const [viewingMember, setViewingMember] = useState<UserProfile | null>(null);
   const [selectedQuarantineId, setSelectedQuarantineId] = useState<string | null>(null);
   const [quarantiningId, setQuarantiningId] = useState<string | null>(null);
@@ -158,6 +160,33 @@ export function AdminConsoleScreen({
     () => quarantineItems.find((q) => q.id === selectedQuarantineId) || null,
     [quarantineItems, selectedQuarantineId]
   );
+
+  const linkedAccounts = useMemo(() => {
+    if (!suspendTarget) return [];
+    const targetOwnerUid = suspendTarget.authUid || suspendTarget.userId;
+    const targetAuthEmail = (suspendTarget.authEmail || '').trim().toLowerCase();
+    return members
+      .filter((m) => {
+        if (m.userId === suspendTarget.userId) return false;
+        const mOwnerUid = m.authUid || m.userId;
+        const mAuthEmail = (m.authEmail || '').trim().toLowerCase();
+        return (
+          (Boolean(targetOwnerUid) && mOwnerUid === targetOwnerUid) ||
+          (Boolean(targetAuthEmail) && mAuthEmail === targetAuthEmail)
+        );
+      })
+      .sort((a, b) => Number(b.active) - Number(a.active) || a.displayName.localeCompare(b.displayName));
+  }, [suspendTarget, members]);
+
+  const selectableLinkedAccounts = useMemo(
+    () =>
+      linkedAccounts.filter(
+        (m) => m.active && m.userId !== currentAdmin.userId && m.userId !== authUid
+      ),
+    [linkedAccounts, currentAdmin.userId, authUid]
+  );
+
+  const showLinkedForPhishing = suspendForPhishing;
 
   const handleCopy = async (value: string) => {
     try {
@@ -241,8 +270,23 @@ export function AdminConsoleScreen({
   };
 
   const openSuspendModal = (member: UserProfile, initialReason = '') => {
-    setSuspendReason(initialReason.slice(0, 240));
+    const trimmed = initialReason.slice(0, 240);
+    setSuspendReason(trimmed);
+    setSuspendForPhishing(trimmed.toLowerCase().includes('phish'));
+    setSelectedLinkedIds(new Set());
     setSuspendTarget(member);
+  };
+
+  const toggleLinkedSelection = (userId: string) => {
+    setSelectedLinkedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(userId)) {
+        next.delete(userId);
+      } else {
+        next.add(userId);
+      }
+      return next;
+    });
   };
 
   const handleToggleMemberActive = async (member: UserProfile) => {
@@ -265,12 +309,34 @@ export function AdminConsoleScreen({
   const handleConfirmSuspend = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!suspendTarget) return;
+    const effectiveReason = suspendReason.trim() || (showLinkedForPhishing ? 'Phishing' : '');
+    const linkedToSuspend = showLinkedForPhishing
+      ? selectableLinkedAccounts.filter((m) => selectedLinkedIds.has(m.userId))
+      : [];
+
     setBusyMemberId(suspendTarget.userId);
     try {
-      await toggleMemberActiveStatus(suspendTarget, false, suspendReason);
-      onNotify(`Suspended ${suspendTarget.displayName}`, 'success');
+      await toggleMemberActiveStatus(suspendTarget, false, effectiveReason);
+      if (linkedToSuspend.length > 0) {
+        const linkedReason =
+          suspendReason.trim() ||
+          `Linked to ${suspendTarget.email}, suspended for phishing`;
+        await Promise.all(
+          linkedToSuspend.map((m) => toggleMemberActiveStatus(m, false, linkedReason))
+        );
+        onNotify(
+          `Suspended ${suspendTarget.displayName} and ${linkedToSuspend.length} linked ${
+            linkedToSuspend.length === 1 ? 'account' : 'accounts'
+          }`,
+          'success'
+        );
+      } else {
+        onNotify(`Suspended ${suspendTarget.displayName}`, 'success');
+      }
       setSuspendTarget(null);
       setSuspendReason('');
+      setSuspendForPhishing(false);
+      setSelectedLinkedIds(new Set());
     } catch (err) {
       onNotify(extractFriendlyFirestoreMessage(err), 'error');
     } finally {
@@ -985,7 +1051,7 @@ export function AdminConsoleScreen({
             aria-modal="true"
             aria-label="Suspend mailbox"
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[420px] rounded-[24px] bg-surface border border-hairline p-6 animate-sheet-in"
+            className="w-full max-w-[460px] max-h-[90vh] overflow-y-auto alcove-scroll rounded-[24px] bg-surface border border-hairline p-6 animate-sheet-in"
           >
             <div className="flex items-start justify-between gap-3 mb-3">
               <div className="min-w-0">
@@ -1008,6 +1074,27 @@ export function AdminConsoleScreen({
             </div>
 
             <form onSubmit={handleConfirmSuspend} className="mt-4 space-y-4">
+              <label className="flex items-center gap-2.5 rounded-[12px] bg-surface-subtle border border-hairline px-3.5 py-2.5 text-[13.5px] font-medium text-ink cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={showLinkedForPhishing}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setSuspendForPhishing(checked);
+                    if (!checked) {
+                      setSelectedLinkedIds(new Set());
+                      if (suspendReason.trim().toLowerCase() === 'phishing') {
+                        setSuspendReason('');
+                      }
+                    } else if (!suspendReason.trim()) {
+                      setSuspendReason('Phishing');
+                    }
+                  }}
+                  className="rounded accent-status-destructive"
+                />
+                <span>Suspending for phishing (show linked accounts)</span>
+              </label>
+
               <div>
                 <div className="flex items-center justify-between mb-1.5">
                   <label htmlFor="suspend-reason" className="text-[13px] font-medium text-ink">
@@ -1023,11 +1110,118 @@ export function AdminConsoleScreen({
                   autoFocus
                   maxLength={240}
                   value={suspendReason}
-                  onChange={(e) => setSuspendReason(e.target.value)}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setSuspendReason(nextVal);
+                    if (nextVal.toLowerCase().includes('phish')) {
+                      setSuspendForPhishing(true);
+                    }
+                  }}
                   placeholder="Optional reason for suspending this mailbox…"
                   className="w-full px-3.5 py-2.5 rounded-[12px] bg-surface-subtle border border-outline-input text-[14px] text-ink placeholder:text-ink-secondary/60 focus:outline-none focus:border-accent resize-none leading-relaxed"
                 />
               </div>
+
+              {showLinkedForPhishing && (
+                <div className="rounded-[16px] bg-surface-subtle border border-hairline p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-[13px] font-semibold text-ink">
+                      Linked accounts ({linkedAccounts.length})
+                    </div>
+                    {selectableLinkedAccounts.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const allSelected = selectableLinkedAccounts.every((m) =>
+                            selectedLinkedIds.has(m.userId)
+                          );
+                          setSelectedLinkedIds(
+                            allSelected
+                              ? new Set()
+                              : new Set(selectableLinkedAccounts.map((m) => m.userId))
+                          );
+                        }}
+                        className="text-[12px] font-medium text-accent hover:underline cursor-pointer"
+                      >
+                        {selectableLinkedAccounts.every((m) => selectedLinkedIds.has(m.userId))
+                          ? 'Clear selection'
+                          : 'Select all active'}
+                      </button>
+                    )}
+                  </div>
+
+                  {linkedAccounts.length === 0 ? (
+                    <p className="text-[12.5px] text-ink-secondary">
+                      No other accounts are linked to this Google login.
+                    </p>
+                  ) : (
+                    <>
+                      <p className="text-[12px] text-ink-secondary leading-snug">
+                        Optional: check any linked accounts you also want to suspend. Leave unchecked to keep them active.
+                      </p>
+                      <div className="space-y-1.5 max-h-[220px] overflow-y-auto alcove-scroll pr-0.5">
+                        {linkedAccounts.map((acct) => {
+                          const isSelfAcct =
+                            acct.userId === currentAdmin.userId || acct.userId === authUid;
+                          const canSelect = acct.active && !isSelfAcct;
+                          const checked = selectedLinkedIds.has(acct.userId);
+                          return (
+                            <label
+                              key={acct.userId}
+                              className={`flex items-center gap-3 rounded-[12px] border px-3 py-2 transition-colors ${
+                                !canSelect
+                                  ? 'bg-surface border-hairline opacity-60 cursor-default'
+                                  : checked
+                                  ? 'bg-status-destructive/8 border-status-destructive/35 cursor-pointer'
+                                  : 'bg-surface border-hairline hover:bg-surface-muted/50 cursor-pointer'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                disabled={!canSelect}
+                                checked={canSelect && checked}
+                                onChange={() => toggleLinkedSelection(acct.userId)}
+                                className="rounded accent-status-destructive shrink-0"
+                              />
+                              <AvatarCircle
+                                name={acct.displayName}
+                                email={acct.email}
+                                colorIndex={acct.avatarColorIndex}
+                                size="xs"
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="text-[13px] font-medium text-ink truncate">
+                                    {acct.displayName}
+                                  </span>
+                                  {acct.role === 'ADMIN' && (
+                                    <span className="text-[11px] font-medium text-accent">
+                                      Admin
+                                    </span>
+                                  )}
+                                  {!acct.active && (
+                                    <span className="text-[11px] font-medium text-status-destructive">
+                                      Already suspended
+                                    </span>
+                                  )}
+                                  {acct.active && isSelfAcct && (
+                                    <span className="text-[11px] font-medium text-ink-secondary">
+                                      Your account
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[12px] text-ink-secondary truncate">
+                                  {acct.email}
+                                </div>
+                              </div>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
 
               <div className="flex items-center justify-end gap-2.5 pt-1">
                 <button
@@ -1044,7 +1238,9 @@ export function AdminConsoleScreen({
                   className="h-10 px-4 rounded-[12px] bg-status-destructive hover:opacity-90 text-white text-[14px] font-medium inline-flex items-center gap-2 transition-opacity cursor-pointer disabled:opacity-50"
                 >
                   {busyMemberId && <Loader2 className="w-4 h-4 animate-spin" />}
-                  Suspend
+                  {showLinkedForPhishing && selectedLinkedIds.size > 0
+                    ? `Suspend (${1 + selectedLinkedIds.size})`
+                    : 'Suspend'}
                 </button>
               </div>
             </form>

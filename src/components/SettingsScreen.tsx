@@ -4,6 +4,7 @@ import { Check, Cloud, Loader2, LogOut, Monitor, Moon, Plus, Sun } from 'lucide-
 import { AvatarCircle } from './AvatarCircle';
 import { BlockedSendersCard } from './BlockedSendersCard';
 import { MailPreferencesSections } from './MailPreferencesSections';
+import { PWAInstallButton } from './PWAInstallButton';
 import { useTheme } from '../context/ThemeContext';
 import { updateMemberDisplayName } from '../lib/alcoveService';
 import { auth, extractFriendlyFirestoreMessage } from '../lib/firebase';
@@ -227,6 +228,8 @@ export function SettingsScreen({
             </div>
           </div>
         </div>
+
+        <PWAInstallButton variant="settings" />
 
         {/* Sign Out */}
         <div className="rounded-[20px] bg-surface border border-hairline overflow-hidden">

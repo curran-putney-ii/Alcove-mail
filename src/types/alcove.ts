@@ -29,6 +29,7 @@ export interface DirectoryEntry {
   displayName: string;
   avatarColorIndex: number;
   active: boolean;
+  role?: UserRole;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -142,6 +143,8 @@ export interface SafetyReport {
   status: SafetyReportStatus;
   adminNote?: string;
   quarantineId?: string;
+  autoQuarantined?: boolean;
+  autoPullPending?: boolean;
   resolvedByEmail?: string;
   resolvedAt?: Timestamp | null;
   createdAt?: Timestamp | null;
@@ -164,6 +167,8 @@ export interface QuarantineItem {
   attachmentName?: string;
   reason: SafetyReportReason;
   sourceReportId?: string;
+  reporterUid?: string;
+  autoQuarantined?: boolean;
   status: QuarantineStatus;
   pulledFromCount: number;
   quarantinedByEmail: string;

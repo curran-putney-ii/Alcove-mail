@@ -155,8 +155,14 @@ export function SafetyReportsSection({
                           onClick={() => onOpenQuarantineById(report.quarantineId!)}
                           className="px-2.5 py-0.5 rounded-full bg-status-warning/15 text-status-warning text-[11.5px] font-medium hover:opacity-85 cursor-pointer whitespace-nowrap"
                         >
-                          Quarantined · View
+                          {report.autoQuarantined ? 'Auto-quarantined · View' : 'Quarantined · View'}
                         </button>
+                      )}
+                      {report.autoPullPending && (
+                        <span className="px-2.5 py-0.5 rounded-full bg-surface-muted text-ink-secondary text-[11.5px] font-medium inline-flex items-center gap-1 whitespace-nowrap">
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                          Sweeping mailboxes…
+                        </span>
                       )}
                     </div>
                     <h3 className="mt-2 text-[15.5px] font-semibold text-ink">
