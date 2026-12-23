@@ -102,7 +102,7 @@ export function AdminConsoleScreen({
 
   // Member search & filter
   const [memberSearch, setMemberSearch] = useState('');
-  const [memberStatusFilter, setMemberStatusFilter] = useState<'ALL' | 'ACTIVE' | 'SUSPENDED'>('ALL');
+  const [memberStatusFilter, setMemberStatusFilter] = useState<'ALL' | 'ACTIVE' | 'SUSPENDED' | 'DELETED'>('ALL');
 
   // New invite form state
   const [code, setCode] = useState(() => generateInviteCode());
@@ -117,6 +117,7 @@ export function AdminConsoleScreen({
   const isBootstrap = authEmail.toLowerCase() === ADMIN_BOOTSTRAP_EMAIL.toLowerCase();
 
   const canDeleteMember = (member: UserProfile) => {
+    if (member.deleted) return false;
     if (member.userId === authUid || member.userId === currentAdmin.userId) return false;
     if (member.role === 'ADMIN' && !isBootstrap) return false;
     return true;
@@ -145,8 +146,9 @@ export function AdminConsoleScreen({
   const filteredMembers = useMemo(() => {
     const q = memberSearch.trim().toLowerCase();
     return members.filter((m) => {
-      if (memberStatusFilter === 'ACTIVE' && !m.active) return false;
-      if (memberStatusFilter === 'SUSPENDED' && m.active) return false;
+      if (memberStatusFilter === 'ACTIVE' && (!m.active || m.deleted)) return false;
+      if (memberStatusFilter === 'SUSPENDED' && (m.active || m.deleted)) return false;
+      if (memberStatusFilter === 'DELETED' && !m.deleted) return false;
       if (!q) return true;
       return (
         m.displayName.toLowerCase().includes(q) ||
@@ -349,7 +351,7 @@ export function AdminConsoleScreen({
     setDeletingMember(true);
     try {
       await deleteMemberAccount(deleteMemberTarget);
-      onNotify(`Deleted ${deleteMemberTarget.email}`, 'success');
+      onNotify(`Deleted ${deleteMemberTarget.email} — inbox preserved`, 'success');
       setDeleteMemberTarget(null);
     } catch (err) {
       onNotify(extractFriendlyFirestoreMessage(err), 'error');
@@ -597,6 +599,7 @@ export function AdminConsoleScreen({
                     { id: 'ALL', label: 'All' },
                     { id: 'ACTIVE', label: 'Active' },
                     { id: 'SUSPENDED', label: 'Suspended' },
+                    { id: 'DELETED', label: 'Deleted' },
                   ] as const
                 ).map((f) => (
                   <button
@@ -626,6 +629,7 @@ export function AdminConsoleScreen({
                 {filteredMembers.map((member) => {
                   const isSelf = member.userId === currentAdmin.userId || member.userId === authUid;
                   const isBusy = busyMemberId === member.userId;
+                  const isDeleted = Boolean(member.deleted);
                   const deletable = canDeleteMember(member);
 
                   return (
@@ -659,14 +663,23 @@ export function AdminConsoleScreen({
                                 Linked
                               </span>
                             )}
-                            {!member.active && (
+                            {isDeleted ? (
+                              <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-status-destructive/12 text-status-destructive whitespace-nowrap">
+                                Deleted
+                              </span>
+                            ) : !member.active ? (
                               <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-status-destructive/12 text-status-destructive whitespace-nowrap">
                                 Suspended
                               </span>
-                            )}
+                            ) : null}
                           </div>
                           <p className="text-[13px] text-ink-secondary truncate">{member.email}</p>
-                          {!member.active && member.suspensionReason && (
+                          {isDeleted && (
+                            <p className="mt-1 text-[12.5px] text-ink-secondary leading-snug">
+                              Mail preserved · cannot send or receive
+                            </p>
+                          )}
+                          {!isDeleted && !member.active && member.suspensionReason && (
                             <p className="mt-1 text-[12.5px] text-status-destructive/90 leading-snug">
                               Reason: {member.suspensionReason}
                             </p>
@@ -684,62 +697,66 @@ export function AdminConsoleScreen({
                           View Mail
                         </button>
 
-                        <button
-                          type="button"
-                          onClick={() => onMessageMember(member.email)}
-                          className="h-8.5 px-3 rounded-[10px] bg-surface-muted hover:opacity-85 text-ink text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-opacity cursor-pointer whitespace-nowrap"
-                        >
-                          <Mail className="w-3.5 h-3.5" />
-                          Message
-                        </button>
+                        {!isDeleted && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => onMessageMember(member.email)}
+                              className="h-8.5 px-3 rounded-[10px] bg-surface-muted hover:opacity-85 text-ink text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-opacity cursor-pointer whitespace-nowrap"
+                            >
+                              <Mail className="w-3.5 h-3.5" />
+                              Message
+                            </button>
 
-                        <div
-                          className={`inline-flex items-center gap-2 select-none px-1 ${
-                            isSelf ? 'opacity-50 cursor-not-allowed' : ''
-                          }`}
-                          title={
-                            isSelf
-                              ? 'You cannot suspend your own admin account'
-                              : member.active
-                              ? 'Active — click to suspend'
-                              : 'Suspended — click to reactivate'
-                          }
-                        >
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={member.active}
-                            aria-label={`Toggle active status for ${member.displayName}`}
-                            disabled={isSelf || isBusy}
-                            onClick={() => handleToggleMemberActive(member)}
-                            className={`relative w-11 h-6.5 rounded-full transition-colors cursor-pointer disabled:cursor-not-allowed ${
-                              member.active ? 'bg-status-success' : 'bg-outline-input'
-                            }`}
-                          >
-                            <span
-                              className={`block w-5 h-5 rounded-full bg-white shadow-sm transform transition-transform absolute top-[3px] ${
-                                member.active ? 'translate-x-[21px]' : 'translate-x-[3px]'
+                            <div
+                              className={`inline-flex items-center gap-2 select-none px-1 ${
+                                isSelf ? 'opacity-50 cursor-not-allowed' : ''
                               }`}
-                            />
-                          </button>
-                        </div>
+                              title={
+                                isSelf
+                                  ? 'You cannot suspend your own admin account'
+                                  : member.active
+                                  ? 'Active — click to suspend'
+                                  : 'Suspended — click to reactivate'
+                              }
+                            >
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={member.active}
+                                aria-label={`Toggle active status for ${member.displayName}`}
+                                disabled={isSelf || isBusy}
+                                onClick={() => handleToggleMemberActive(member)}
+                                className={`relative w-11 h-6.5 rounded-full transition-colors cursor-pointer disabled:cursor-not-allowed ${
+                                  member.active ? 'bg-status-success' : 'bg-outline-input'
+                                }`}
+                              >
+                                <span
+                                  className={`block w-5 h-5 rounded-full bg-white shadow-sm transform transition-transform absolute top-[3px] ${
+                                    member.active ? 'translate-x-[21px]' : 'translate-x-[3px]'
+                                  }`}
+                                />
+                              </button>
+                            </div>
 
-                        <button
-                          type="button"
-                          disabled={!deletable || isBusy}
-                          onClick={() => setDeleteMemberTarget(member)}
-                          title={
-                            deletable
-                              ? `Delete ${member.displayName}'s mailbox`
-                              : isSelf
-                              ? 'You cannot delete your own account'
-                              : 'Only the owner can delete another admin account'
-                          }
-                          aria-label={`Delete account ${member.displayName}`}
-                          className="w-8.5 h-8.5 rounded-[10px] flex items-center justify-center text-ink-secondary hover:text-status-destructive hover:bg-status-destructive/10 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                            <button
+                              type="button"
+                              disabled={!deletable || isBusy}
+                              onClick={() => setDeleteMemberTarget(member)}
+                              title={
+                                deletable
+                                  ? `Delete ${member.displayName}'s account (preserves mail)`
+                                  : isSelf
+                                  ? 'You cannot delete your own account'
+                                  : 'Only the owner can delete another admin account'
+                              }
+                              aria-label={`Delete account ${member.displayName}`}
+                              className="w-8.5 h-8.5 rounded-[10px] flex items-center justify-center text-ink-secondary hover:text-status-destructive hover:bg-status-destructive/10 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
                   );
@@ -1199,11 +1216,15 @@ export function AdminConsoleScreen({
                                       Admin
                                     </span>
                                   )}
-                                  {!acct.active && (
+                                  {acct.deleted ? (
+                                    <span className="text-[11px] font-medium text-status-destructive">
+                                      Deleted
+                                    </span>
+                                  ) : !acct.active ? (
                                     <span className="text-[11px] font-medium text-status-destructive">
                                       Already suspended
                                     </span>
-                                  )}
+                                  ) : null}
                                   {acct.active && isSelfAcct && (
                                     <span className="text-[11px] font-medium text-ink-secondary">
                                       Your account
@@ -1267,10 +1288,10 @@ export function AdminConsoleScreen({
       {/* Delete Member Account Confirm */}
       <ConfirmDialog
         open={Boolean(deleteMemberTarget)}
-        title="Delete account permanently?"
+        title="Delete account?"
         description={
           deleteMemberTarget
-            ? `This removes ${deleteMemberTarget.displayName} (${deleteMemberTarget.email}), releases their handle, and deletes all messages in this mailbox.`
+            ? `This disables ${deleteMemberTarget.displayName} (${deleteMemberTarget.email}) so it can no longer send or receive emails. Its inbox and full message history stay preserved for admins, and its address remains reserved.`
             : ''
         }
         confirmLabel="Delete Account"

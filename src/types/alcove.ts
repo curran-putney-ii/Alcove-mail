@@ -14,6 +14,8 @@ export interface UserProfile {
   authEmail: string;
   role: UserRole;
   active: boolean;
+  deleted?: boolean;
+  deletedAt?: Timestamp | null;
   suspensionReason?: string;
   avatarColorIndex: number;
   invitedByCode?: string;
@@ -29,6 +31,7 @@ export interface DirectoryEntry {
   displayName: string;
   avatarColorIndex: number;
   active: boolean;
+  deleted?: boolean;
   role?: UserRole;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;

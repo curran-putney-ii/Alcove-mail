@@ -417,10 +417,15 @@ export async function sendMailMessage(params: {
     throw new Error('Add at least one @alcovemail.com recipient.');
   }
 
+  if (params.sender.deleted) {
+    throw new Error('This account has been deleted and can no longer send emails.');
+  }
+
   const allEmails = Array.from(new Set([...toEmails, ...ccEmails]));
   const targets: DirectoryEntry[] = [];
   const missing: string[] = [];
   const suspended: string[] = [];
+  const deletedRecipients: string[] = [];
 
   for (const addr of allEmails) {
     const handle = extractHandleFromEmail(addr);
@@ -434,7 +439,9 @@ export async function sendMailMessage(params: {
         missing.push(addr);
       } else {
         const entry = snap.data() as DirectoryEntry;
-        if (!entry.active) {
+        if (entry.deleted) {
+          deletedRecipients.push(addr);
+        } else if (!entry.active) {
           suspended.push(addr);
         } else {
           targets.push(entry);
@@ -447,6 +454,9 @@ export async function sendMailMessage(params: {
 
   if (missing.length > 0) {
     throw new Error(`Mailbox not found: ${missing.join(', ')}`);
+  }
+  if (deletedRecipients.length > 0) {
+    throw new Error(`Account has been deleted and cannot receive mail: ${deletedRecipients.join(', ')}`);
   }
   if (suspended.length > 0) {
     throw new Error(`Mailbox is currently suspended: ${suspended.join(', ')}`);
@@ -901,44 +911,33 @@ export function formatWithSignature(
   return `${body}\n\n${sigBlock}`;
 }
 
-// --- Admin Account Deletion ---
+// --- Admin Account Deletion (Preserves inbox & history; disables sending/receiving) ---
 
 export async function deleteMemberAccount(member: UserProfile): Promise<void> {
   const mailboxId = member.userId;
+  const now = serverTimestamp();
+  const batch = writeBatch(db);
 
-  // Clean up subcollections in safe chunks (<= 400 per batch)
-  const subcollections = ['messages', 'templates', 'autoReplies', 'blocked'];
-  for (const sub of subcollections) {
-    let safetyCounter = 0;
-    while (safetyCounter < 20) {
-      safetyCounter += 1;
-      const snap = await getDocs(query(collection(db, 'mailboxes', mailboxId, sub), limit(400)));
-      if (snap.empty) break;
-      const batch = writeBatch(db);
-      for (const docSnap of snap.docs) {
-        batch.delete(docSnap.ref);
-      }
-      try {
-        await batch.commit();
-      } catch (error) {
-        handleFirestoreError(error, OperationType.DELETE, `mailboxes/${mailboxId}/${sub}`);
-      }
-      if (snap.size < 400) break;
-    }
-  }
+  batch.update(doc(db, 'users', mailboxId), {
+    active: false,
+    deleted: true,
+    deletedAt: now,
+    suspensionReason: deleteField(),
+    updatedAt: now,
+  });
 
-  // Delete settings doc, directory handle, and user profile in one final batch
-  const finalBatch = writeBatch(db);
-  finalBatch.delete(doc(db, 'mailboxes', mailboxId, 'settings', 'preferences'));
   if (member.handle) {
-    finalBatch.delete(doc(db, 'directory', member.handle));
+    batch.update(doc(db, 'directory', member.handle), {
+      active: false,
+      deleted: true,
+      updatedAt: now,
+    });
   }
-  finalBatch.delete(doc(db, 'users', mailboxId));
 
   try {
-    await finalBatch.commit();
+    await batch.commit();
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `users/${mailboxId}`);
+    handleFirestoreError(error, OperationType.UPDATE, `users/${mailboxId}`);
   }
 }
 
@@ -1554,7 +1553,12 @@ export async function deleteQuarantinedItem(quarantineId: string): Promise<void>
   let safetyCounter = 0;
   while (safetyCounter < 10) {
     safetyCounter += 1;
-    const snap = await getDocs(query(collection(db, 'quarantine', quarantineId, 'copies'), limit(400)));
+    let snap;
+    try {
+      snap = await getDocs(query(collection(db, 'quarantine', quarantineId, 'copies'), limit(400)));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, `quarantine/${quarantineId}/copies`);
+    }
     if (snap.empty) break;
     const batch = writeBatch(db);
     for (const d of snap.docs) {

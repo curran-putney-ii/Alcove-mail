@@ -464,6 +464,45 @@ export function AlcoveAppShell({
     return map;
   }, [directory]);
 
+  const recentContacts = useMemo(() => {
+    const selfEmail = profile.email.trim().toLowerCase();
+    const byEmail = new Map<string, DirectoryEntry>();
+    for (const entry of directory) {
+      if (entry.active) {
+        byEmail.set(entry.email.trim().toLowerCase(), entry);
+      }
+    }
+
+    const sortedMsgs = [...messages].sort(
+      (a, b) => timestampToMillis(b.createdAt) - timestampToMillis(a.createdAt)
+    );
+
+    const seen = new Set<string>();
+    const results: DirectoryEntry[] = [];
+
+    for (const msg of sortedMsgs) {
+      if (msg.folder === 'DRAFTS' || msg.folder === 'SPAM' || msg.folder === 'TRASH') continue;
+      if (msg.senderUid === 'alcove-system' || msg.senderUid === MODERATION_SENDER_UID) continue;
+
+      const candidateEmails: string[] =
+        msg.folder === 'SENT'
+          ? `${msg.recipientEmails || ''},${msg.ccEmails || ''}`.split(/[,;]/)
+          : [msg.senderEmail || ''];
+
+      for (const raw of candidateEmails) {
+        const email = raw.trim().toLowerCase();
+        if (!email || email === selfEmail || seen.has(email)) continue;
+        const entry = byEmail.get(email);
+        if (!entry) continue;
+        seen.add(email);
+        results.push(entry);
+        if (results.length >= 2) return results;
+      }
+    }
+
+    return results;
+  }, [messages, directory, profile.email]);
+
   const folderView: MailFolder | 'STARRED' = navSection === 'STARRED' ? 'STARRED' : activeFolder;
 
   const counts = useMemo(() => {
@@ -1080,6 +1119,7 @@ export function AlcoveAppShell({
         <ComposeModal
           sender={profile}
           directory={directory}
+          recentContacts={recentContacts}
           preferences={preferences}
           templates={templates}
           initial={composeState}

@@ -22,7 +22,8 @@ service cloud.firestore {
 
     function isBootstrapAdmin() {
       return isSignedIn()
-        && request.auth.token.email == 'curranputney223@gmail.com'
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'curranputney223@gmail.com'
         && request.auth.token.email_verified == true;
     }
 
@@ -35,6 +36,12 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.active == true
         )
       );
+    }
+
+    function isAccountDeleted(accountId) {
+      return exists(/databases/$(database)/documents/users/$(accountId))
+        && ('deleted' in get(/databases/$(database)/documents/users/$(accountId)).data)
+        && get(/databases/$(database)/documents/users/$(accountId)).data.deleted == true;
     }
 
     function ownsAccount(accountId) {
@@ -115,7 +122,7 @@ service cloud.firestore {
         )
         || (
           isAdmin()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'active', 'suspensionReason', 'updatedAt'])
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'active', 'deleted', 'deletedAt', 'suspensionReason', 'updatedAt'])
           && (!('suspensionReason' in request.resource.data)
             || (request.resource.data.suspensionReason is string && request.resource.data.suspensionReason.size() <= 240))
         )
@@ -148,7 +155,7 @@ service cloud.firestore {
         )
         || (
           isAdmin()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'active', 'role', 'updatedAt'])
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'active', 'deleted', 'role', 'updatedAt'])
         )
       );
 
@@ -180,13 +187,15 @@ service cloud.firestore {
       allow create: if isSignedIn() && isValidId(mailboxId) && isValidId(messageId)
         && request.resource.data.ownerUid == mailboxId
         && (
-          ownsAccountAfter(mailboxId)
+          (ownsAccountAfter(mailboxId) && !isAccountDeleted(mailboxId))
           || isAdmin()
           || (
             request.resource.data.folder == 'INBOX'
             && request.resource.data.read == false
             && request.resource.data.starred == false
             && ownsAccount(request.resource.data.senderUid)
+            && !isAccountDeleted(request.resource.data.senderUid)
+            && !isAccountDeleted(mailboxId)
           )
           || (
             // Automated moderation alerts strictly to active ADMIN mailboxes
@@ -255,7 +264,8 @@ service cloud.firestore {
     }
 
     match /quarantine/{quarantineId} {
-      allow get, list, update, delete: if isAdmin() && isValidId(quarantineId);
+      allow list, delete: if isAdmin();
+      allow get, update: if isAdmin() && isValidId(quarantineId);
       allow create: if isSignedIn() && isValidId(quarantineId) && (
         isAdmin()
         || (
@@ -270,7 +280,8 @@ service cloud.firestore {
       );
 
       match /copies/{copyId} {
-        allow get, list, update, delete: if isAdmin() && isValidId(quarantineId) && isValidId(copyId);
+        allow list, delete: if isAdmin();
+        allow get, update: if isAdmin() && isValidId(quarantineId) && isValidId(copyId);
         allow create: if isSignedIn() && isValidId(quarantineId) && isValidId(copyId) && (
           isAdmin()
           || ownsAccount(request.resource.data.ownerUid)

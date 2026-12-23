@@ -30,6 +30,7 @@ import type {
 interface ComposeModalProps {
   sender: UserProfile;
   directory: DirectoryEntry[];
+  recentContacts: DirectoryEntry[];
   preferences: MailboxPreferences;
   templates: EmailTemplate[];
   initial: ComposeInitialState;
@@ -43,6 +44,7 @@ interface ComposeModalProps {
 export function ComposeModal({
   sender,
   directory,
+  recentContacts,
   preferences,
   templates,
   initial,
@@ -111,19 +113,59 @@ export function ComposeModal({
     return (parts[parts.length - 1] || '').trim().toLowerCase();
   }, [focusedField, toInput, ccInput]);
 
+  const existingRecipients = useMemo(() => {
+    if (!focusedField) return new Set<string>();
+    const raw = focusedField === 'to' ? toInput : ccInput;
+    const parts = raw.split(/[,;]/).map((p) => p.trim().toLowerCase());
+    parts.pop();
+    return new Set(parts.filter(Boolean));
+  }, [focusedField, toInput, ccInput]);
+
+  const queryUsername = useMemo(() => {
+    const base = activeQuery.includes('@') ? activeQuery.split('@')[0] : activeQuery;
+    return base.replace(/^@/, '').trim();
+  }, [activeQuery]);
+
+  const isDirectorySearch = queryUsername.length >= 3;
+
   const suggestions = useMemo(() => {
     if (!focusedField) return [];
-    const activeList = directory.filter((entry) => entry.active);
-    if (!activeQuery) return activeList.slice(0, 6);
-    return activeList
-      .filter(
-        (entry) =>
-          entry.email.toLowerCase().includes(activeQuery) ||
-          entry.handle.toLowerCase().includes(activeQuery) ||
-          entry.displayName.toLowerCase().includes(activeQuery)
-      )
+    const notAlreadyAdded = (entry: DirectoryEntry) =>
+      entry.active && !existingRecipients.has(entry.email.toLowerCase());
+
+    if (!isDirectorySearch) {
+      const recents = recentContacts.filter(notAlreadyAdded);
+      if (!activeQuery) return recents.slice(0, 2);
+      return recents
+        .filter(
+          (entry) =>
+            entry.handle.toLowerCase().startsWith(queryUsername) ||
+            entry.email.toLowerCase().startsWith(activeQuery) ||
+            entry.displayName.toLowerCase().startsWith(activeQuery)
+        )
+        .slice(0, 2);
+    }
+
+    return directory
+      .filter(notAlreadyAdded)
+      .filter((entry) => {
+        const handleLower = entry.handle.toLowerCase();
+        const emailLower = entry.email.toLowerCase();
+        if (activeQuery.includes('@')) {
+          return emailLower.startsWith(activeQuery);
+        }
+        return handleLower.startsWith(queryUsername) || emailLower.startsWith(queryUsername);
+      })
       .slice(0, 6);
-  }, [focusedField, activeQuery, directory]);
+  }, [
+    focusedField,
+    activeQuery,
+    queryUsername,
+    isDirectorySearch,
+    recentContacts,
+    directory,
+    existingRecipients,
+  ]);
 
   const insertSuggestion = (entry: DirectoryEntry) => {
     if (!focusedField) return;
@@ -315,11 +357,52 @@ export function ComposeModal({
                 Cc
               </button>
             )}
+
+            {focusedField === 'to' && (suggestions.length > 0 || !isDirectorySearch) && (
+              <div className="absolute left-0 right-0 top-full mt-1 z-20 rounded-[16px] bg-surface border border-hairline shadow-[0_12px_32px_rgba(0,0,0,0.08)] dark:shadow-[0_12px_32px_rgba(0,0,0,0.5)] py-1.5 max-h-60 overflow-y-auto">
+                {suggestions.length > 0 && (
+                  <>
+                    <div className="px-3.5 pt-1 pb-1 text-[11px] font-medium text-ink-secondary uppercase tracking-wider">
+                      {isDirectorySearch ? 'Matches' : 'Recent'}
+                    </div>
+                    {suggestions.map((entry) => (
+                      <button
+                        key={entry.handle}
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          insertSuggestion(entry);
+                        }}
+                        className="w-full px-3.5 py-2 flex items-center gap-3 text-left hover:bg-surface-subtle transition-colors cursor-pointer"
+                      >
+                        <AvatarCircle
+                          name={entry.displayName}
+                          email={entry.email}
+                          colorIndex={entry.avatarColorIndex}
+                          size="xs"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[13.5px] font-medium text-ink truncate">
+                            {entry.displayName}
+                          </div>
+                          <div className="text-[12px] text-ink-secondary truncate">{entry.email}</div>
+                        </div>
+                      </button>
+                    ))}
+                  </>
+                )}
+                {!isDirectorySearch && (
+                  <div className="px-3.5 py-1.5 text-[11.5px] text-ink-secondary border-t border-hairline/70 first:border-t-0">
+                    Type at least 3 letters of a username to search everyone else.
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Cc */}
           {showCc && (
-            <div className="flex items-center gap-3 py-2.5">
+            <div className="flex items-center gap-3 py-2.5 relative">
               <label htmlFor="compose-cc" className="w-14 shrink-0 text-[13.5px] text-ink-secondary">
                 Cc
               </label>
@@ -339,6 +422,47 @@ export function ComposeModal({
                 spellCheck={false}
                 className="flex-1 min-w-0 bg-transparent text-[14.5px] text-ink placeholder:text-ink-secondary/60 focus:outline-none py-1"
               />
+
+              {focusedField === 'cc' && (suggestions.length > 0 || !isDirectorySearch) && (
+                <div className="absolute left-0 right-0 top-full mt-1 z-20 rounded-[16px] bg-surface border border-hairline shadow-[0_12px_32px_rgba(0,0,0,0.08)] dark:shadow-[0_12px_32px_rgba(0,0,0,0.5)] py-1.5 max-h-60 overflow-y-auto">
+                  {suggestions.length > 0 && (
+                    <>
+                      <div className="px-3.5 pt-1 pb-1 text-[11px] font-medium text-ink-secondary uppercase tracking-wider">
+                        {isDirectorySearch ? 'Matches' : 'Recent'}
+                      </div>
+                      {suggestions.map((entry) => (
+                        <button
+                          key={entry.handle}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            insertSuggestion(entry);
+                          }}
+                          className="w-full px-3.5 py-2 flex items-center gap-3 text-left hover:bg-surface-subtle transition-colors cursor-pointer"
+                        >
+                          <AvatarCircle
+                            name={entry.displayName}
+                            email={entry.email}
+                            colorIndex={entry.avatarColorIndex}
+                            size="xs"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[13.5px] font-medium text-ink truncate">
+                              {entry.displayName}
+                            </div>
+                            <div className="text-[12px] text-ink-secondary truncate">{entry.email}</div>
+                          </div>
+                        </button>
+                      ))}
+                    </>
+                  )}
+                  {!isDirectorySearch && (
+                    <div className="px-3.5 py-1.5 text-[11.5px] text-ink-secondary border-t border-hairline/70 first:border-t-0">
+                      Type at least 3 letters of a username to search everyone else.
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -356,36 +480,6 @@ export function ComposeModal({
               className="flex-1 min-w-0 bg-transparent text-[14.5px] text-ink font-medium placeholder:font-normal placeholder:text-ink-secondary/60 focus:outline-none py-1"
             />
           </div>
-
-          {/* Live autocomplete dropdown from /directory */}
-          {focusedField && suggestions.length > 0 && (
-            <div className="absolute left-5 right-5 top-[48px] z-20 rounded-[16px] bg-surface border border-hairline shadow-[0_12px_32px_rgba(0,0,0,0.08)] dark:shadow-[0_12px_32px_rgba(0,0,0,0.5)] py-1.5 max-h-60 overflow-y-auto">
-              {suggestions.map((entry) => (
-                <button
-                  key={entry.handle}
-                  type="button"
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    insertSuggestion(entry);
-                  }}
-                  className="w-full px-3.5 py-2 flex items-center gap-3 text-left hover:bg-surface-subtle transition-colors cursor-pointer"
-                >
-                  <AvatarCircle
-                    name={entry.displayName}
-                    email={entry.email}
-                    colorIndex={entry.avatarColorIndex}
-                    size="xs"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[13.5px] font-medium text-ink truncate">
-                      {entry.displayName}
-                    </div>
-                    <div className="text-[12px] text-ink-secondary truncate">{entry.email}</div>
-                  </div>
-                </button>
-              ))}
-            </div>
-          )}
         </div>
 
         {/* Body canvas */}
